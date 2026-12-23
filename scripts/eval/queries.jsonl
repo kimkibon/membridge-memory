@@ -1,0 +1,29 @@
+{"id": "ko-q-pg", "lang": "ko", "style": "question", "query": "PostgreSQL을 왜 선택했지?", "expect": ["pg16"]}
+{"id": "ko-q-tomcat", "lang": "ko", "style": "question", "query": "톰캣 배포 스크립트는 어디에 있어?", "expect": ["tomcat-deploy"]}
+{"id": "ko-q-port", "lang": "ko", "style": "question", "query": "스모크 테스트 포트가 몇번이었나요?", "expect": ["smoke-port"]}
+{"id": "ko-q-prefix", "lang": "ko", "style": "question", "query": "근태 플러그인 테이블 접두사가 뭐야?", "expect": ["allytte-prefix"]}
+{"id": "ko-q-maven", "lang": "ko", "style": "question", "query": "Maven 빌드는 어떤 명령으로 하나요?", "expect": ["maven-build"]}
+{"id": "ko-q-eclipse", "lang": "ko", "style": "question", "query": "이클립스 설정 파일을 수정해도 되나요?", "expect": ["eclipse-settings"]}
+{"id": "ko-q-taint", "lang": "ko", "style": "question", "query": "오염된 세션이면 어떻게 처리하나요?", "expect": ["taint-hitl"]}
+{"id": "ko-q-fts", "lang": "ko", "style": "question", "query": "한글 검색 토크나이저는 어떻게 동작하나요?", "expect": ["korean-fts"]}
+{"id": "ko-q-vault", "lang": "ko", "style": "question", "query": "vault 파일은 어떻게 안전하게 쓰나요?", "expect": ["vault-atomic"]}
+{"id": "ko-q-backup", "lang": "ko", "style": "question", "query": "백업은 언제 돌아가나요?", "expect": ["nightly-backup"]}
+{"id": "ko-k-redis", "lang": "ko", "style": "keyword", "query": "Redis 캐시", "expect": ["redis-cache"]}
+{"id": "ko-k-profile", "lang": "ko", "style": "keyword", "query": "CORE_PROFILE 토큰 예산", "expect": ["profile-budget"]}
+{"id": "ko-k-wikipath", "lang": "ko", "style": "keyword", "query": "hermes-wiki vault 경로", "expect": ["hermes-wiki"]}
+{"id": "ko-k-cron", "lang": "ko", "style": "keyword", "query": "wiki-harvest cron 일정", "expect": ["wiki-cron"]}
+{"id": "ko-k-ci", "lang": "ko", "style": "keyword", "query": "GitHub Actions CI 매트릭스", "expect": ["ci-matrix"]}
+{"id": "ko-k-nginx", "lang": "ko", "style": "keyword", "query": "Nginx 리버스 프록시", "expect": ["nginx-proxy"]}
+{"id": "ko-k-oauth", "lang": "ko", "style": "keyword", "query": "OAuth 리다이렉트", "expect": ["oauth-redirect"]}
+{"id": "ko-k-mybatis", "lang": "ko", "style": "keyword", "query": "MyBatis egovMap", "expect": ["mybatis-map"]}
+{"id": "en-q-pg", "lang": "en", "style": "question", "query": "Why did we pick PostgreSQL?", "expect": ["pg16"]}
+{"id": "en-q-rate", "lang": "en", "style": "question", "query": "What is the API rate limit?", "expect": ["rate-limit"]}
+{"id": "en-q-frontend", "lang": "en", "style": "question", "query": "How is the frontend built?", "expect": ["frontend-build"]}
+{"id": "en-q-deploy", "lang": "en", "style": "question", "query": "How does the blue-green deployment work?", "expect": ["blue-green"]}
+{"id": "en-q-eslint", "lang": "en", "style": "question", "query": "Which ESLint rule was disabled?", "expect": ["eslint-rule"]}
+{"id": "en-k-bg", "lang": "en", "style": "keyword", "query": "blue-green rollout health checks", "expect": ["blue-green"]}
+{"id": "en-k-rate", "lang": "en", "style": "keyword", "query": "API rate limit", "expect": ["rate-limit"]}
+{"id": "en-k-eslint", "lang": "en", "style": "keyword", "query": "ESLint semicolon rule", "expect": ["eslint-rule"]}
+{"id": "en-k-sqlite", "lang": "en", "style": "keyword", "query": "SQLite synchronous FULL", "expect": ["sqlite-wal"]}
+{"id": "neg-macos", "lang": "en", "style": "negative", "query": "macOS Xcode signing certificate", "expect": []}
+{"id": "neg-k8s", "lang": "ko", "style": "negative", "query": "쿠버네티스 클러스터 오토스케일링", "expect": []}
