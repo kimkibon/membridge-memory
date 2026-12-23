@@ -16,28 +16,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Verify vendoring and run tests
+      - name: Run tests and retrieval eval gate
         run: |
-          python scripts/sync_core.py --check
-          (cd packages/membridge-full && PYTHONPATH=src python -m unittest discover -s tests)
-          (cd packages/membridge-lite && PYTHONPATH=src python -m unittest discover -s tests)
+          PYTHONPATH=src python -m unittest discover -s tests
+          python scripts/eval_retrieval.py --min-recall5 0.9
       - name: Build distributions
         run: |
           python -m pip install --upgrade pip build
-          python -m build --outdir dist/full packages/membridge-full
-          python -m build --outdir dist/lite packages/membridge-lite
+          python -m build --outdir dist
       - name: Package skills bundle and checksums
         run: |
-          mkdir -p dist/skills/full dist/skills/lite
-          cp packages/membridge-full/skills/membridge-full/SKILL.md dist/skills/full/SKILL.md
-          cp packages/membridge-lite/skills/membridge-lite/SKILL.md dist/skills/lite/SKILL.md
-          cd dist && zip -r membridge-skills.zip skills
-          sha256sum full/* lite/* membridge-skills.zip > SHA256SUMS
+          mkdir -p dist/skills
+          cp skills/membridge/SKILL.md dist/skills/SKILL.md
+          (cd dist && zip -r membridge-skills.zip skills)
+          (cd dist && sha256sum *.whl *.tar.gz membridge-skills.zip > SHA256SUMS)
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
-            dist/full/* dist/lite/* dist/membridge-skills.zip dist/SHA256SUMS \
+            dist/*.whl dist/*.tar.gz dist/membridge-skills.zip dist/SHA256SUMS \
             --title "MemBridge ${GITHUB_REF_NAME}" \
             --generate-notes
