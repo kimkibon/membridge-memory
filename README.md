@@ -151,6 +151,14 @@ membridge --home ~/.membridge reindex
 - `membridge-lite`는 초안이며 Full의 일부 보호 기능이 아직 없습니다.
 - agent 스코프 핀은 프로젝트별 `CORE_PROFILE.md`에 노출되지 않습니다(의도).
 
+## 설계 문서
+
+최신 설계 문서(Master **v0.14**, Ch.1~5 **v0.11**)를 GitHub에서 바로 읽을 수 있는 Markdown과 원본 DOCX로 함께 제공합니다:
+- [docs/design/README.md](docs/design/README.md) — 문서 목록 및 버전
+- [docs/design/MemBridge_Design_v0.14.md](docs/design/MemBridge_Design_v0.14.md) — 마스터 설계서
+- `docs/design/MemBridge_Ch1~Ch5_*_v0.11.md` — 스토리지/데몬/보안/검색·GC/에이전트 통합 상세
+- [docs/design/decision-log_v0.14.md](docs/design/decision-log_v0.14.md) — 설계 보완 결정 기록
+
 ## 저장소 구조
 
 ```text
@@ -158,7 +166,8 @@ core/membridge/                # 공용 코어 단일 소스 (storage, retrieval
 packages/membridge-full/       # Full 배포: membridge, membridged, membridge-mcp + MCP 어댑터 + 관리 CLI + 테스트
 packages/membridge-lite/       # Lite 초안 배포: membridge-lite 전용
 scripts/sync_core.py           # core/ → packages vendoring 복사 / --check 검증 (manifest 기반 고아 검출)
-docs/ARCHITECTURE.md           # 설계 요약
+docs/ARCHITECTURE.md           # 영문 아키텍처 요약
+docs/design/                   # 최신 설계 문서 (Markdown + DOCX 원본)
 .github/workflows/             # CI 및 릴리스 워크플로
 ```
 
