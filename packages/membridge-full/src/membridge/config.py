@@ -85,6 +85,7 @@ class JudgeConfig:
     timeout_seconds: int = 30
     max_retries: int = 2
     wal_flush_interval_seconds: int = 60
+    wal_rotate_bytes: int = 1048576
     base_url: str = "http://127.0.0.1:11434/v1"
     model_id: str = ""
     api_key_env: str = "OPENAI_API_KEY"
@@ -222,6 +223,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
             timeout_seconds=int(judge_d.get("timeout_seconds", 30)),
             max_retries=int(judge_d.get("max_retries", 2)),
             wal_flush_interval_seconds=int(judge_d.get("wal_flush_interval_seconds", 60)),
+            wal_rotate_bytes=int(judge_d.get("wal_rotate_bytes", 1048576)),
             base_url=str(judge_d.get("base_url", "http://127.0.0.1:11434/v1")),
             model_id=str(judge_d.get("model_id", "")),
             api_key_env=str(judge_d.get("api_key_env", "OPENAI_API_KEY")),

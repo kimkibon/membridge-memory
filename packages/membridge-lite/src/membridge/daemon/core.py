@@ -68,23 +68,24 @@ class MemBridgeDaemon:
         configured_mode = str(self.config.judge.mode).strip().lower()
         if configured_mode not in ("heuristic", "host", "openai_compatible"):
             configured_mode = "heuristic"
+        wal_kw = {"wal_rotate_bytes": self.config.judge.wal_rotate_bytes}
         if judge_fn is not None:
             self.judge_mode = "custom"
-            self.consolidator = WALConsolidator(self.tx, judge_fn=judge_fn)
+            self.consolidator = WALConsolidator(self.tx, judge_fn=judge_fn, **wal_kw)
         elif configured_mode == "host":
             self.judge_mode = "host"
-            self.consolidator = WALConsolidator(self.tx, host_deferred=True)
+            self.consolidator = WALConsolidator(self.tx, host_deferred=True, **wal_kw)
         elif configured_mode == "openai_compatible":
             llm = create_llm_judge(self.config.judge, self.state_conn)
             if llm is None:
                 self.judge_mode = "heuristic"
-                self.consolidator = WALConsolidator(self.tx)
+                self.consolidator = WALConsolidator(self.tx, **wal_kw)
             else:
                 self.judge_mode = "openai_compatible"
-                self.consolidator = WALConsolidator(self.tx, judge_fn=llm)
+                self.consolidator = WALConsolidator(self.tx, judge_fn=llm, **wal_kw)
         else:
             self.judge_mode = "heuristic"
-            self.consolidator = WALConsolidator(self.tx)
+            self.consolidator = WALConsolidator(self.tx, **wal_kw)
 
         # v0.11: 인덱스 임베딩 지문 vs 현재 설정 비교 → 불일치 시 reindex_required
         self._refresh_embedding_status()

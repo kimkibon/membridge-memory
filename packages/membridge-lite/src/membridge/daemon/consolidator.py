@@ -46,6 +46,7 @@ def _new_report() -> dict[str, Any]:
         "deferred": 0,
         "judge_enqueued": 0,
         "corrupt_lines": 0,
+        "wal_rotated": False,
     }
 
 
@@ -154,11 +155,14 @@ class WALConsolidator:
         *,
         judge_fn: Optional[JudgeFn] = None,
         host_deferred: bool = False,
+        wal_rotate_bytes: int = 1_048_576,
     ) -> None:
         self.tx = tx
         self.judge_fn: JudgeFn = judge_fn or default_heuristic_judge
         # v0.11: host 모드에서는 데몬이 휴리스틱 판정을 하지 않고 원문 레코드를 judge_queue에 적재한다.
         self.host_deferred = bool(host_deferred)
+        # P1: 소비 완료된 WAL이 이 크기 이상이면 회전한다(0이면 비활성).
+        self.wal_rotate_bytes = int(wal_rotate_bytes)
 
     def _get_offset(self) -> int:
         row = self.tx.state_conn.execute(
@@ -305,7 +309,25 @@ class WALConsolidator:
                 self._save_offset(last_event_id, offset)
 
         report["touched_scopes"] = sorted(touched_scopes)
+        report["wal_rotated"] = self._maybe_rotate_wal(wal_file, offset, last_event_id)
         return report
+
+    def _maybe_rotate_wal(self, wal_file: Path, offset: int, last_event_id: str) -> bool:
+        """P1: 소비 완료된 WAL이 임계 크기를 넘으면 0으로 절단한다(미소비 잔여분이 있으면 보류)."""
+        threshold = int(self.wal_rotate_bytes)
+        if threshold <= 0:
+            return False
+        try:
+            size = wal_file.stat().st_size
+        except OSError:
+            return False
+        if size < threshold or offset < size:
+            return False
+        with open(wal_file, "wb") as f:
+            f.flush()
+            os.fsync(f.fileno())
+        self._save_offset(last_event_id, 0)
+        return True
 
     def _apply_candidates(
         self,

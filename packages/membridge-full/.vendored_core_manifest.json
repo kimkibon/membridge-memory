@@ -1,21 +1,21 @@
 {
   "files": {
     "__init__.py": "0340b0936aea25e3a43c02f8afb53381f5b57cbe485111105c67567f243a631d",
-    "config.py": "c9a6f059f3358ec48f44f642edc97811bba1035f7e2f18cf909a4a48f440ad28",
+    "config.py": "8ed35b26dfb8c2641a6c76aa88a12944cacbb4722cb525dad7f512d0dfdfbbce",
     "daemon/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "daemon/consolidator.py": "5a6a86a50e2735cf3aa903e7a31932f0a9ea6fc2b52611ec2c235b5727b897e4",
-    "daemon/core.py": "6b0299ee52cde6b365cca7f2320f2b0589e1f806f44af97984a8e7f9ba9778b5",
+    "daemon/consolidator.py": "120afb2fee64e60e5275e28c2ca07671573ee42929363f2525750a173fbd82da",
+    "daemon/core.py": "04f0f54c99712a2d78c4b76adfb20a3b9d95221f34f044d0afe438aa4b9efa53",
     "daemon/llm_judge.py": "5dc7ab5c5662907061e613cd83ed84a31459a8b46e5ef1266236a0555bdab8f0",
     "daemon/lockfile.py": "614dfa304349573641445de455829339154f9c422de1bdd9d8b6914708bae2ca",
     "daemon/profile_renderer.py": "65543d0006eb10d756c8f3636d20c6dfda9f4dc9dda7414d62a14392fef0b29e",
-    "daemon/transactions.py": "2042cc831935b71b55e0e5e927c010fecfdf41f8907265d41c85243d1ed39604",
-    "default.yaml": "d8685767253477a7ddc4285913c032bd523ed185f1cc5473f4b20fa76aabcfbd",
+    "daemon/transactions.py": "1bd5f2cf807b3c362bc72de5f41a4701db91e253da674155f65d9b9cec4a9a34",
+    "default.yaml": "feeab096d90bde18a790739379736276900b106d65dfb1295666cc79ec822e30",
     "models.py": "bcf47f820aa0cc396a19aa913b1a778a3d1153516dacd4a8ca1aa4fbef1b8f54",
     "retrieval/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "retrieval/embeddings.py": "e23c32956825e4cb7719e1b5d935cc2ffe691893ad3640d383efe11f98afad1e",
     "retrieval/search.py": "ec7d34907fdbb1cbcd1a514d007c2d77ca7af94e9e38cb0970d5aaabc2f07eee",
     "security/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "security/gate.py": "86a4aeea51dba4531e3d2ba79369952c4cc1e813c81b78b8aa4f7dbe5e6e3230",
+    "security/gate.py": "adfb75e2105239281b7d0e1c69c91c5c381f6e9aaf1674e13ddb485d4564a24c",
     "security/pre_wal.py": "d2e052b3b1b9e3e1b9a1ee19c66002be91ab3da7769e63c32fe74e933cdeed97",
     "storage/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "storage/index_db.py": "47840c6705c3aef14acfef05f487cf17f1f6971afbc5ccc38efa099401afbeae",
@@ -23,6 +23,7 @@
     "storage/snapshot.py": "b2173586cca69d9acacdb45d2fb9232627465c77de5dbd61a938308cedca9150",
     "storage/state_db.py": "60bee07248136c93c4ce4487d6f6a5a35c138deaea25b849e37ffbcc6c504e07",
     "storage/tokenizer.py": "19b65bf90b582780fdff618890d767d57964daadf8f213dc237347fffa2a9ac8",
-    "storage/vault.py": "7ae09b2457370be069d63110ab33493c1dc1ade275f23cb7ff93d6f7cb1cd03a"
+    "storage/vault.py": "7ae09b2457370be069d63110ab33493c1dc1ade275f23cb7ff93d6f7cb1cd03a",
+    "storage/wal.py": "0a71faf93feb3c3f7445012e436c7658ceda53c4d048dd89ab6c139b521d0448"
   }
 }

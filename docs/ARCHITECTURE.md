@@ -13,7 +13,7 @@ It ships as two separate distributions sharing one vendored core:
 | `~/.membridge/vault/` | Human-readable Markdown memory files + audit views (`CORE_PROFILE.md`, `_tombstones/`, `_edges.jsonl`, `_quarantine/`) | Written only by MemBridge; treated read-only for audits |
 | `~/.membridge/state.db` | Runtime state: memory rows, scopes, edges, tombstones, pending revisions, WAL offsets, judge queue, ids, hashes | SQLite (WAL mode, synchronous=FULL, secure_delete=ON) |
 | `~/.membridge/index.db` | Search index: FTS5 tokens, archive docs, optional sqlite-vec vectors + embedding fingerprint | Rebuildable from Vault/state |
-| `~/.membridge/wal/stm_queue.jsonl` | Append-only staging queue for `remember` and judge input | Consumed by daemon with byte offsets |
+| `~/.membridge/wal/stm_queue.jsonl` | Append-only staging queue for `remember` and judge input | Consumed by daemon with byte offsets; corrupt lines are quarantined to `stm_queue.corrupt.jsonl`; truncated to zero at `judge.wal_rotate_bytes` (1 MiB) once fully consumed |
 | `~/.membridge/state_events.jsonl` | Append-only state event log with per-line SHA-256 | Rotated at 1000 lines or rebuild |
 | `~/.membridge/state_snapshot.json` | Schema 2 snapshot + SHA-256 checksum | Rewritten on boot/purge/rotation |
 
@@ -31,12 +31,12 @@ It ships as two separate distributions sharing one vendored core:
 
 - `rebuild-state` replays in this order: Vault scan → `state_snapshot.json` (strict schema 2 checksum) → tombstone sidecars (`retired_at >= updated_at`) → edge ledger → current events → archived events (chronological fallback when the snapshot is missing or corrupt).
 - Event lines and snapshots are checksummed; schema-1 snapshots and checksum-less current event lines (when a snapshot exists) are rejected and trigger archive fallback.
-- Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, and pending items.
+- Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, pending items, the WAL lines of the memory's source events (with `wal_offsets` adjusted so unconsumed lines are not re-read) and matching `judge_queue` records.
 - `profile_changes` is capped to the latest 1000 rows; boot/purge refresh the snapshot without creating archives (rotation happens only at the 1000-line threshold or rebuild).
 
 ## Search & retrieval
 
-- Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available.
+- Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available. Query tokens drop stopwords/question words and are joined as an explicit OR query so question-style prompts still recall; bm25 ranks docs matching more query terms higher.
 - Scope pre-filtering happens in SQL; `recall_index` returns summaries + conflict warnings, `get_memory` loads bodies and verifies content hashes at read time.
 - Embedding providers: `none`, `ollama`, `openai`, `gemini` (stdlib HTTP). `index_meta` stores the embedding fingerprint; mismatches surface `reindex_required` and `membridge reindex` rebuilds the index blue-green, aborting without replacing on embedding failure.
 
