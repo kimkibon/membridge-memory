@@ -476,6 +476,7 @@ def approve_pending_revision(
             draft,
             idempotency_key=f"approve_{revision_id}",
             source_channel="cli",
+            event_id=payload.get("source_event_id"),
         )
         outcome["memory_id"] = res.memory_id
         outcome["scope"] = scope

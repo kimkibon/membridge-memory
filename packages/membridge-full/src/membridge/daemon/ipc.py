@@ -28,6 +28,8 @@ class MemBridgeIPCServer:
 
     MAX_IPC_SESSIONS = 256
     """v0.9(R4): 세션 레지스트리 상한(초과 시 LRU 세션 축출, stdio 어댑터는 재바인딩으로 복구)."""
+    CONNECTION_IDLE_TIMEOUT = 30.0
+    """P1: 유휴 IPC 연결이 스레드를 영구 점유하지 않도록 소켓 read 타임아웃(초)을 건다."""
 
     def __init__(
         self,
@@ -61,6 +63,9 @@ class MemBridgeIPCServer:
         self._sessions: dict[str, MemBridgeMCPAdapter] = {}
         self._session_last_used: dict[str, float] = {}
         self._max_sessions = max(1, int(max_sessions))
+        self._conn_lock = threading.Lock()
+        self._active_conns: set[socket.socket] = set()
+        self._conn_threads: set[threading.Thread] = set()
 
     def start(self, *, background: bool = True) -> None:
         if self._owns_lock:
@@ -112,6 +117,19 @@ class MemBridgeIPCServer:
                 self._sock.close()
             finally:
                 self._sock = None
+        # P1: 유휴 클라이언트 소켓이 stop()을 막지 않도록 활성 연결을 먼저 닫는다
+        with self._conn_lock:
+            active = list(self._active_conns)
+            self._active_conns.clear()
+        for c in active:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                c.close()
+            except OSError:
+                pass
         # 락 획득/바인딩에 성공한 인스턴스만 런타임 파일을 지워 경합 패자가 승자의 파일을 삭제하지 않도록 보호
         if self._bound:
             for p in (self.socket_path, self.port_path, self.token_path):
@@ -133,38 +151,74 @@ class MemBridgeIPCServer:
                 continue
             except OSError:
                 break
+            # P1: 연결마다 스레드를 띄워 한 클라이언트가 붙잡고 있어도 데몬 전체가 막히지 않게 한다.
+            # 쓰기 직렬화는 기존 _write_lock이 그대로 담당한다(단일 작성자 불변식 유지).
+            self._spawn_connection(conn)
+
+    def _spawn_connection(self, conn: socket.socket) -> None:
+        try:
+            conn.settimeout(float(self.CONNECTION_IDLE_TIMEOUT))
+        except OSError:
+            pass
+        th = threading.Thread(target=self._serve_connection, args=(conn,), daemon=True)
+        with self._conn_lock:
+            self._active_conns.add(conn)
+            self._conn_threads.add(th)
+        th.start()
+
+    def _serve_connection(self, conn: socket.socket) -> None:
+        try:
             with conn:
                 self._handle_connection(conn)
+        except OSError:
+            pass
+        finally:
+            with self._conn_lock:
+                self._active_conns.discard(conn)
+                self._conn_threads.discard(threading.current_thread())
 
     def _handle_connection(self, conn: socket.socket) -> None:
         reader = conn.makefile("r", encoding="utf-8")
         writer = conn.makefile("w", encoding="utf-8")
-        for line in reader:
-            if not line.strip():
-                continue
-            req_id = None
-            try:
-                req = json.loads(line)
-                req_id = req.get("id")
-                if self.transport == "tcp":
-                    provided = str(req.get("auth_token", ""))
-                    if not self.auth_token or not hmac.compare_digest(provided, self.auth_token):
-                        raise PermissionError("IPC_AUTH_FAILED")
-                method = str(req.get("method", ""))
-                params = req.get("params") or {}
-                with self._write_lock:
-                    result = self._dispatch(method, params)
-                resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
-            except ScopeForbiddenError as exc:
-                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 403, "message": str(exc)}}
-            except PermissionError as exc:
-                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 401, "message": str(exc)}}
-            except ConflictError as exc:
-                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 409, "message": str(exc)}}
-            except Exception as exc:
-                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 500, "message": str(exc)}}
-            writer.write(json.dumps(resp, ensure_ascii=False) + "\n")
-            writer.flush()
+        try:
+            for line in reader:
+                if not line.strip():
+                    continue
+                req_id = None
+                try:
+                    req = json.loads(line)
+                    req_id = req.get("id")
+                    if self.transport == "tcp":
+                        provided = str(req.get("auth_token", ""))
+                        if not self.auth_token or not hmac.compare_digest(provided, self.auth_token):
+                            raise PermissionError("IPC_AUTH_FAILED")
+                    method = str(req.get("method", ""))
+                    params = req.get("params") or {}
+                    with self._write_lock:
+                        result = self._dispatch(method, params)
+                    resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
+                except ScopeForbiddenError as exc:
+                    resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 403, "message": str(exc)}}
+                except PermissionError as exc:
+                    resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 401, "message": str(exc)}}
+                except ConflictError as exc:
+                    resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 409, "message": str(exc)}}
+                except Exception as exc:
+                    resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 500, "message": str(exc)}}
+                try:
+                    writer.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                    writer.flush()
+                except OSError:
+                    break
+        except (socket.timeout, TimeoutError, OSError):
+            # 유휴 타임아웃 또는 클라이언트 단절: 연결만 정리하고 스레드를 종료한다
+            return
+        finally:
+            for f in (reader, writer):
+                try:
+                    f.close()
+                except OSError:
+                    pass
 
     def _require_admin(self, params: dict[str, Any]) -> None:
         """무중단 관리자 RPC 인증: ~/.membridge/admin.token과 상수시간 비교(파일 없으면 fail-closed)."""
@@ -268,6 +322,7 @@ class MemBridgeIPCServer:
                 flush=bool(params.get("flush", False)),
                 edges=params.get("edges"),
                 scope=params.get("scope"),
+                role=str(params.get("role", "agent")),
             )
         if method == "revise_memory":
             return adapter.tool_revise_memory(

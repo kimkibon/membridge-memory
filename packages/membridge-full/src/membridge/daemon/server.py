@@ -77,14 +77,21 @@ def main() -> None:
                 while not stop_bg.wait(timeout=5.0):
                     now = time.monotonic()
                     if now - last_wal >= wal_int:
-                        with server._write_lock:
-                            daemon.flush_wal()
+                        try:
+                            with server._write_lock:
+                                daemon.flush_wal()
+                        except Exception as exc:
+                            # P0-2: 유지보수 스레드가 예외로 죽어 WAL/GC가 영구 정지하지 않게 한다.
+                            print(f"membridged maintenance wal_flush failed: {exc!r}", file=sys.stderr)
                         last_wal = now
                     if now - last_gc >= gc_int:
-                        with server._write_lock:
-                            daemon.run_gc_all_scopes()
-                            expire_stale_pending(daemon.state_conn)
-                            daemon.compact_events(force=False)
+                        try:
+                            with server._write_lock:
+                                daemon.run_gc_all_scopes()
+                                expire_stale_pending(daemon.state_conn)
+                                daemon.compact_events(force=False)
+                        except Exception as exc:
+                            print(f"membridged maintenance gc failed: {exc!r}", file=sys.stderr)
                         last_gc = now
 
             bg_thread = threading.Thread(target=_maintenance_loop, daemon=True)

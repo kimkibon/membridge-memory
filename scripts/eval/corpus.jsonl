@@ -1,0 +1,28 @@
+{"id": "pg16", "summary": "PostgreSQL 16과 pgvector를 주 데이터베이스로 선택", "body": "MySQL 8과 PostgreSQL 16을 비교한 뒤 벡터 검색 지원이 약한 MySQL은 제외하고 pgvector 확장을 쓰는 PostgreSQL 16을 선택했다."}
+{"id": "redis-cache", "summary": "Redis 7을 공용 캐시 계층으로 도입", "body": "세션 읽기가 매 요청마다 DB를 치고 있어서 Redis 7을 공용 캐시로 도입했다. TTL은 30분이다."}
+{"id": "tomcat-deploy", "summary": "Tomcat(톰캣) 9.0.123 배포는 run_plugin_10100.sh 스크립트로 실행", "body": "Tomcat(톰캣) 9.0.123 배포는 pipeline/tools/run_plugin_10100.sh 가 WAR를 다시 빌드하고 CATALINA_BASE에 복사한 뒤 컨텍스트를 재시작한다."}
+{"id": "smoke-port", "summary": "스모크 테스트 포트는 10100, 컨텍스트 경로는 /allytte-ta", "body": "스모크 테스트 환경은 10100 포트에서 /allytte-ta 컨텍스트로 뜨고 /service/* 경로만 노출한다."}
+{"id": "allytte-prefix", "summary": "근태 플러그인 테이블 접두사는 P_BLUECOMET", "body": "근태 플러그인이 만드는 모든 테이블은 P_BLUECOMET_T_ 접두사를 사용한다. 다른 접두사는 허용하지 않는다."}
+{"id": "maven-build", "summary": "Maven 빌드는 mvn-w.sh -o -P local 명령으로 실행", "body": "Maven 빌드는 workspace/.tools/maven/mvn-w.sh -o -P local 프로필을 써야 한다. 배포판 bin/mvn 래퍼는 git-bash에서 깨진다."}
+{"id": "mybatis-map", "summary": "MyBatis 조회 결과는 egovMap 또는 Map, VO는 입력 전용", "body": "MyBatis select 조회는 egovMap, Map, List<Map>을 반환한다. VO는 입력 전용이며 CommonTableVO를 상속해야 한다."}
+{"id": "jdk-split", "summary": "빌드와 Tomcat은 JDK 8 Temurin, DdlExport는 JDK 21", "body": "빌드와 Tomcat 런타임은 JDK 8 Temurin을 쓰고 DdlExport 도구는 JDK 21이 필요하다."}
+{"id": "eclipse-settings", "summary": "이클립스 .classpath .factorypath .settings 파일은 수정 금지", "body": "이클립스 프로젝트 파일인 .classpath, .factorypath, .settings 디렉터리는 도구가 건드리면 안 되고 IDE가 소유한다."}
+{"id": "approval-flag", "summary": "privileged 컬럼은 승인 플래그가 있어야 저장 가능", "body": "컬럼이 privileged로 표시되면 화면에 승인 플래그가 뜨고 승인자 없이는 저장할 수 없다."}
+{"id": "korean-fts", "summary": "한글 검색은 FTS5 2-gram 토크나이저를 사용", "body": "한국어와 영문 검색은 SQLite FTS5에 한글 단어를 2-gram으로 쪼개는 토크나이저를 써서 조사 변화에도 매칭되게 한다."}
+{"id": "sqlite-wal", "summary": "SQLite는 WAL 모드와 synchronous FULL로 동작", "body": "state.db는 WAL 저널 모드, synchronous=FULL, secure_delete=ON을 사용해서 전원 손실에도 커밋된 행이 살아남는다."}
+{"id": "vault-atomic", "summary": "vault 마크다운 파일은 임시파일 fsync 후 원자적 replace로 기록", "body": "vault 마크다운은 .staging 임시 파일에 쓰고 fsync한 뒤 os.replace로 교체해서 크래시로 반쯤 쓰인 파일이 남지 않게 한다."}
+{"id": "prewal-mask", "summary": "Pre-WAL 시크릿 마스킹은 PEM 키와 OpenAI 키를 탐지", "body": "WAL 레코드를 추가하기 전에 PEM 개인키, OpenAI sk 키, AWS 액세스 키, GitHub PAT, 고엔트로피 토큰을 마스킹한다."}
+{"id": "taint-hitl", "summary": "오염된 세션은 hard_hitl 사람 승인이 필요", "body": "신뢰할 수 없는 기억을 읽으면 세션이 오염 처리되고, 오염된 세션의 수정이나 폐기는 사용자의 hard_hitl 승인이 필요하다."}
+{"id": "profile-budget", "summary": "CORE_PROFILE 토큰 예산은 총 1200 토큰", "body": "CORE_PROFILE.md는 전역 핀, 프로젝트 핀, 프로젝트 스냅샷 세 구역으로 나눠 총 1200 토큰 예산에 맞춘다."}
+{"id": "hermes-wiki", "summary": "Obsidian hermes-wiki vault 경로는 workspace hermes-wiki", "body": "hermes-wiki Obsidian vault는 Documents/workspace/hermes-wiki에 있고 OBSIDIAN_VAULT_PATH 환경변수로 등록한다."}
+{"id": "wiki-cron", "summary": "wiki-harvest cron은 매주 월요일 09시에 실행", "body": "wiki-harvest cron 작업은 월요일 09:00에 돌면서 새 raw 노트를 Obsidian vault로 ingest한다."}
+{"id": "ci-matrix", "summary": "GitHub Actions CI는 Linux와 Windows 매트릭스로 실행", "body": "GitHub Actions 워크플로는 ubuntu-latest와 windows-latest에서 Python 3.11, 3.13 매트릭스로 테스트를 돌린다."}
+{"id": "python-req", "summary": "Python 3.11 이상이 필요", "body": "membridge-full은 tomllib과 PEP 604 유니언을 쓰기 때문에 Python 3.11 이상이 필요하다."}
+{"id": "docker-compose", "summary": "로컬 테스트 환경은 Docker compose로 기동", "body": "로컬 테스트 스택은 통합 테스트 전에 docker compose up -d로 PostgreSQL과 Redis를 띄운다."}
+{"id": "nginx-proxy", "summary": "Nginx 리버스 프록시가 /api를 백엔드로 전달", "body": "Nginx가 TLS 종료를 맡고 /api 요청을 8080 포트의 Spring Boot 백엔드로 프록시한다."}
+{"id": "oauth-redirect", "summary": "OAuth 로그인 리다이렉트 루프는 프록시 헤더 신뢰로 해결", "body": "OAuth 로그인 리다이렉트 루프는 forward-headers-strategy를 켜서 redirect URI가 https를 유지하게 고쳤다."}
+{"id": "eslint-rule", "summary": "ESLint drops the semicolon rule for TypeScript files", "body": "The ESLint config turns off semicolons for TypeScript and keeps no-unused-vars as a warning."}
+{"id": "blue-green", "summary": "Deployment uses blue-green rollout with health checks", "body": "Deployment uses a blue-green rollout: the new color must pass health checks for two minutes before traffic switches."}
+{"id": "frontend-build", "summary": "Frontend is built with Vite and React 19", "body": "The frontend is a Vite project on React 19 and builds into dist with source maps disabled for production."}
+{"id": "nightly-backup", "summary": "야간 백업은 매일 03시에 S3로 업로드", "body": "야간 백업 작업은 매일 03:00에 PostgreSQL을 덤프하고 암호화한 아카이브를 30일 보관으로 S3에 업로드한다."}
+{"id": "rate-limit", "summary": "API rate limit is 100 requests per minute per token", "body": "Each API token is rate limited to 100 requests per minute; exceeding the limit returns HTTP 429 with Retry-After."}

@@ -10,16 +10,16 @@ It ships as two separate distributions sharing one vendored core:
 
 | Location | Role | Mutability |
 |---|---|---|
-| `~/.membridge/vault/` | Human-readable Markdown memory files + audit views (`CORE_PROFILE.md`, `_tombstones/`, `_edges.jsonl`, `_quarantine/`) | Written only by MemBridge; treated read-only for audits |
+| `~/.membridge/vault/` | Human-readable Markdown memory files + audit views (`CORE_PROFILE.md`, `_tombstones/`, `_edges.jsonl`, `_quarantine/`) | Written only by MemBridge; treated read-only for audits. Frontmatter also snapshots governance metadata at write time (`status`, `trust_level`, `importance`, `pinned`, `taint_flags`) so `rebuild-state` can restore trust/importance/taint from Vault alone (`pinned`/status changes after commit remain owned by state events, snapshot and tombstone sidecars) |
 | `~/.membridge/state.db` | Runtime state: memory rows, scopes, edges, tombstones, pending revisions, WAL offsets, judge queue, ids, hashes | SQLite (WAL mode, synchronous=FULL, secure_delete=ON) |
 | `~/.membridge/index.db` | Search index: FTS5 tokens, archive docs, optional sqlite-vec vectors + embedding fingerprint | Rebuildable from Vault/state |
-| `~/.membridge/wal/stm_queue.jsonl` | Append-only staging queue for `remember` and judge input | Consumed by daemon with byte offsets |
+| `~/.membridge/wal/stm_queue.jsonl` | Append-only staging queue for `remember` and judge input | Consumed by daemon with byte offsets; corrupt lines are quarantined to `stm_queue.corrupt.jsonl`; truncated to zero at `judge.wal_rotate_bytes` (1 MiB) once fully consumed |
 | `~/.membridge/state_events.jsonl` | Append-only state event log with per-line SHA-256 | Rotated at 1000 lines or rebuild |
 | `~/.membridge/state_snapshot.json` | Schema 2 snapshot + SHA-256 checksum | Rewritten on boot/purge/rotation |
 
 ## Write path
 
-1. Agent calls an MCP tool → `membridge-mcp` connects to `membridged` over UDS (Unix) or loopback TCP + token (Windows/fallback), binds a session with `{global/user, project/<id>, agent/<id>}` scopes.
+1. Agent calls an MCP tool → `membridge-mcp` connects to `membridged` over UDS (Unix) or loopback TCP + token (Windows/fallback), binds a session with `{global/user, project/<id>, agent/<id>}` scopes. Each connection is served on its own thread with a 30s idle timeout while all request dispatch still serializes through the single write lock; `remember` defaults to `role="agent"` (`agent_generated`) and only an explicit `role="user"` records `user_direct`.
 2. Mutations pass Pre-WAL secret masking and scope/taint checks, then land in the WAL or staged mutation queue.
 3. The daemon is the single writer: `membridged` acquires `run/membridged.lock` before any recovery, WAL flush, GC or snapshot write (`--once` too). IPC admin calls share the same lock.
 4. WAL consolidation runs a **Judge** (heuristic / host-delegated / OpenAI-compatible) producing `ADD`/`NOOP`/`DEFER` candidates, then commits or queues for approval:
@@ -29,14 +29,14 @@ It ships as two separate distributions sharing one vendored core:
 
 ## Recovery & integrity
 
-- `rebuild-state` replays in this order: Vault scan → `state_snapshot.json` (strict schema 2 checksum) → tombstone sidecars (`retired_at >= updated_at`) → edge ledger → current events → archived events (chronological fallback when the snapshot is missing or corrupt).
+- `rebuild-state` replays in this order: Vault scan → `state_snapshot.json` (strict schema 2 checksum) → tombstone sidecars (`retired_at >= updated_at`) → edge ledger → current events → archived events (chronological fallback when the snapshot is missing or corrupt). Boot reconcile also reconciles the archive index: missing `archive_docs` rows for retired/superseded/expired memories are restored from state rows and orphan archive rows are removed.
 - Event lines and snapshots are checksummed; schema-1 snapshots and checksum-less current event lines (when a snapshot exists) are rejected and trigger archive fallback.
-- Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, and pending items.
+- Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, pending items, the WAL lines of the memory's source events (with `wal_offsets` adjusted so unconsumed lines are not re-read) and matching `judge_queue` records.
 - `profile_changes` is capped to the latest 1000 rows; boot/purge refresh the snapshot without creating archives (rotation happens only at the 1000-line threshold or rebuild).
 
 ## Search & retrieval
 
-- Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available.
+- Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available. Query tokens drop stopwords/question words and are joined as an explicit OR query so question-style prompts still recall; bm25 ranks docs matching more query terms higher.
 - Scope pre-filtering happens in SQL; `recall_index` returns summaries + conflict warnings, `get_memory` loads bodies and verifies content hashes at read time.
 - Embedding providers: `none`, `ollama`, `openai`, `gemini` (stdlib HTTP). `index_meta` stores the embedding fingerprint; mismatches surface `reindex_required` and `membridge reindex` rebuilds the index blue-green, aborting without replacing on embedding failure.
 

@@ -24,6 +24,7 @@ judge:
   timeout_seconds: 30
   max_retries: 2
   wal_flush_interval_seconds: 60
+  wal_rotate_bytes: 1048576     # 소비 완료된 stm_queue.jsonl이 이 크기 이상이면 회전(0=비활성)
   base_url: "http://127.0.0.1:11434/v1"
   model_id: ""
   api_key_env: "OPENAI_API_KEY"

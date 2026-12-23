@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from membridge.daemon.transactions import TransactionManager
@@ -43,6 +45,8 @@ def _new_report() -> dict[str, Any]:
         "dropped": 0,
         "deferred": 0,
         "judge_enqueued": 0,
+        "corrupt_lines": 0,
+        "wal_rotated": False,
     }
 
 
@@ -151,11 +155,14 @@ class WALConsolidator:
         *,
         judge_fn: Optional[JudgeFn] = None,
         host_deferred: bool = False,
+        wal_rotate_bytes: int = 1_048_576,
     ) -> None:
         self.tx = tx
         self.judge_fn: JudgeFn = judge_fn or default_heuristic_judge
         # v0.11: host 모드에서는 데몬이 휴리스틱 판정을 하지 않고 원문 레코드를 judge_queue에 적재한다.
         self.host_deferred = bool(host_deferred)
+        # P1: 소비 완료된 WAL이 이 크기 이상이면 회전한다(0이면 비활성).
+        self.wal_rotate_bytes = int(wal_rotate_bytes)
 
     def _get_offset(self) -> int:
         row = self.tx.state_conn.execute(
@@ -177,6 +184,44 @@ class WALConsolidator:
             """,
             (self.STREAM_NAME, event_id, byte_offset, now_ts),
         )
+
+    def _mark_deferred(self, event_id: str, record: dict[str, Any]) -> None:
+        now_ts = int(time.time())
+        session_id = str(record.get("session_id", "")) or None
+        self.tx.state_conn.execute(
+            """
+            INSERT OR IGNORE INTO wal_commits(
+                idempotency_key, source_channel, session_id, event_id,
+                action, result_memory_id, committed_at
+            ) VALUES (?, 'wal', ?, ?, 'DEFER', NULL, ?)
+            """,
+            (f"{event_id}:defer", session_id, event_id, now_ts),
+        )
+
+    def _quarantine_corrupt_line(
+        self, wal_file: Path, line_str: str, raw_line: bytes, next_offset: int
+    ) -> None:
+        """P0-2: 파싱 불가한 WAL 줄을 별도 파일에 격리한다(원문 진단용, 최대 2000자)."""
+        q_path = wal_file.parent / "stm_queue.corrupt.jsonl"
+        try:
+            with open(q_path, "a", encoding="utf-8") as qf:
+                qf.write(
+                    json.dumps({"offset": next_offset, "raw": line_str[:2000]}, ensure_ascii=False)
+                    + "\n"
+                )
+                qf.flush()
+                os.fsync(qf.fileno())
+        except OSError:
+            pass
+        if not raw_line.endswith(b"\n"):
+            # 개행 없이 잘린 꼬리 줄 뒤에 다음 append가 붙어 또 다른 손상 줄이 생기지 않게 개행을 보정한다.
+            try:
+                with open(wal_file, "ab") as wf:
+                    wf.write(b"\n")
+                    wf.flush()
+                    os.fsync(wf.fileno())
+            except OSError:
+                pass
 
     def _enqueue_for_host_judge(self, record: dict[str, Any], event_id: str) -> None:
         now_ts = int(time.time())
@@ -214,7 +259,17 @@ class WALConsolidator:
                     offset = new_offset
                     continue
 
-                record = json.loads(line_str)
+                try:
+                    record = json.loads(line_str)
+                    if not isinstance(record, dict):
+                        raise ValueError("WAL line is not a JSON object")
+                except Exception:
+                    # P0-2: 손상/잘린 한 줄이 flush 전체와 데몬 유지보수 루프를 멈추지 않도록 격리하고 offset을 전진한다.
+                    self._quarantine_corrupt_line(wal_file, line_str, raw_line, new_offset)
+                    report["corrupt_lines"] += 1
+                    offset = new_offset
+                    self._save_offset(last_event_id, offset)
+                    continue
                 event_id = str(record.get("event_id", ""))
                 last_event_id = event_id or last_event_id
                 text = str(record.get("text", "")).strip()
@@ -238,28 +293,41 @@ class WALConsolidator:
                 try:
                     candidates = self.judge_fn(record)
                 except Exception:
-                    now_ts = int(time.time())
-                    session_id = str(record.get("session_id", "")) or None
-                    self.tx.state_conn.execute(
-                        """
-                        INSERT OR IGNORE INTO wal_commits(
-                            idempotency_key, source_channel, session_id, event_id,
-                            action, result_memory_id, committed_at
-                        ) VALUES (?, 'wal', ?, ?, 'DEFER', NULL, ?)
-                        """,
-                        (f"{event_id}:defer", session_id, event_id, now_ts),
-                    )
+                    self._mark_deferred(event_id, record)
                     report["deferred"] += 1
                     offset = new_offset
                     self._save_offset(last_event_id, offset)
                     continue
 
-                self._apply_candidates(record, candidates, report, touched_scopes)
+                try:
+                    self._apply_candidates(record, candidates, report, touched_scopes)
+                except Exception:
+                    # 후보 적용 중 예외(손상 필드 등)도 줄 단위로 격리해 뒤 이벤트가 계속 처리되게 한다.
+                    self._mark_deferred(event_id, record)
+                    report["deferred"] += 1
                 offset = new_offset
                 self._save_offset(last_event_id, offset)
 
         report["touched_scopes"] = sorted(touched_scopes)
+        report["wal_rotated"] = self._maybe_rotate_wal(wal_file, offset, last_event_id)
         return report
+
+    def _maybe_rotate_wal(self, wal_file: Path, offset: int, last_event_id: str) -> bool:
+        """P1: 소비 완료된 WAL이 임계 크기를 넘으면 0으로 절단한다(미소비 잔여분이 있으면 보류)."""
+        threshold = int(self.wal_rotate_bytes)
+        if threshold <= 0:
+            return False
+        try:
+            size = wal_file.stat().st_size
+        except OSError:
+            return False
+        if size < threshold or offset < size:
+            return False
+        with open(wal_file, "wb") as f:
+            f.flush()
+            os.fsync(f.fileno())
+        self._save_offset(last_event_id, 0)
+        return True
 
     def _apply_candidates(
         self,

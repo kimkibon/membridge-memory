@@ -143,7 +143,7 @@ class TestDaemonGateAndMCP(unittest.TestCase):
             idempotency_key="k_rem_1",
         )
         adapter = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        resp = adapter.tool_remember(content="빌드 도구는 hatchling 대신 poetry")
+        resp = adapter.tool_remember(role="user", content="빌드 도구는 hatchling 대신 poetry")
         self.assertEqual(resp["status"], "needs_revise")
         self.assertTrue(len(resp["conflict_target_ids"]) >= 1)
 

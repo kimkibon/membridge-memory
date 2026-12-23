@@ -14,8 +14,8 @@
 - **3분리 스토리지**: 사람이 읽는 `vault/`(읽기 전용 감사 뷰, 관리 마크다운) + 런타임 상태 `state.db`(SQLite) + 검색 인덱스 `index.db`(FTS5 + 선택적 sqlite-vec).
 - **단일 작성자 데몬**: `membridged`가 writer 락을 선획득하고 WAL을 직렬 소비. 파일 락·관리자 RPC·`--once`까지 동일 락으로 보호합니다.
 - **MCP 도구 10종**: `recall_index`, `get_memory`, `remember`, `revise_memory`, `retire_memory`, `finalize_turn`, `list_pending`, `search_archive`, `list_judge_queue`, `submit_judgments`.
-- **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`).
-- **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구.
+- **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`). 질의는 불용어 제거 후 FTS5 OR 질의로 완화해 질문형 문장도 회수되며, `scripts/eval_retrieval.py`로 recall@k를 측정합니다.
+- **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB에서 회전합니다.
 - **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC.
 - **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(로컬 Ollama 등 호환 API, 일일 토큰 예산·재시도·폴백).
 - **임베딩 모델 변경 감지**: 인덱스에 모델/차원 지문을 저장하고 불일치 시 `reindex_required`로 알리며, `membridge reindex`로 블루-그린 재색인합니다.

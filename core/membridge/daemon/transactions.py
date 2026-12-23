@@ -31,6 +31,7 @@ from membridge.storage.vault import (
     render_markdown,
     write_tombstone_sidecar,
 )
+from membridge.storage.wal import scrub_wal_events
 
 try:
     from ulid import ULID  # type: ignore
@@ -188,6 +189,14 @@ class TransactionManager:
             "kind": draft.kind,
             "type": draft.atom_type,
             "scope": draft.scope,
+            # P1-2: 거버넌스 메타를 Vault에 중복 기록한다(작성 시점 스냅샷).
+            # state.db/스냅샷/이벤트가 모두 사라져도 rebuild-state가 trust/importance/taint를 복원할 수 있게 한다.
+            # (pinned/status는 커밋 이후 바뀌므로 state_events·스냅샷·tombstone 사이드카가 계속 원천이다.)
+            "status": "active",
+            "trust_level": draft.trust_level,
+            "importance": float(draft.importance),
+            "pinned": 0,
+            "taint_flags": list(draft.taint_flags),
             "created_at": iso_created,
             "event_time": iso_event,
             "valid_from": (
@@ -750,6 +759,24 @@ class TransactionManager:
         content_hash = row["content_hash"] if row is not None else None
         source_path = row["source_path"] if row is not None else None
 
+        # P1: 이 기억을 만든 WAL 이벤트(자동 커밋·NOOP·승인 커밋·대기 수정)의 원문을 WAL/judge_queue에서
+        # 제거하기 위해 result_memory_id를 NULL로 지우기 전에 event_id를 먼저 수집한다.
+        wal_event_ids: set[str] = set()
+        for r in self.state_conn.execute(
+            "SELECT event_id FROM wal_commits WHERE result_memory_id = ?", (target_id,)
+        ).fetchall():
+            if r["event_id"]:
+                wal_event_ids.add(str(r["event_id"]))
+        for r in self.state_conn.execute(
+            "SELECT candidate_payload_json FROM pending_revisions WHERE target_id = ?", (target_id,)
+        ).fetchall():
+            try:
+                eid = json.loads(str(r["candidate_payload_json"] or "{}")).get("source_event_id")
+            except Exception:
+                eid = None
+            if eid:
+                wal_event_ids.add(str(eid))
+
         self.state_conn.execute("BEGIN IMMEDIATE")
         try:
             self.state_conn.execute(
@@ -826,6 +853,16 @@ class TransactionManager:
 
         self._rebuild_index_blue_green()
 
+        wal_scrub: dict[str, object] = {}
+        try:
+            wal_scrub = scrub_wal_events(self.paths, wal_event_ids, state_conn=self.state_conn)
+            if wal_scrub.get("wal_lines_removed"):
+                purged_artifacts.append(f"wal/stm_queue.jsonl({wal_scrub['wal_lines_removed']} lines)")
+            if wal_scrub.get("judge_rows_removed"):
+                purged_artifacts.append(f"state.db:judge_queue({wal_scrub['judge_rows_removed']} rows)")
+        except OSError as exc:
+            purge_warnings.append(f"WAL_SCRUB_FAILED: {exc}")
+
         self.state_conn.execute(
             "UPDATE purge_jobs SET stage = 'done', updated_at = ? WHERE job_id = ?",
             (int(time.time()), job_id),
@@ -848,6 +885,7 @@ class TransactionManager:
             "scope": scope,
             "stage": "done",
             "purged_artifacts": purged_artifacts,
+            "wal_scrub": wal_scrub,
             "snapshot_refreshed": snapshot_refreshed,
             "warnings": purge_warnings,
             "warning": (

@@ -104,9 +104,9 @@ class TestV032Fixes(unittest.TestCase):
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         # 다른 세션의 이전 이벤트가 WAL에 남아 있는 상태
         other = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="other")
-        other.tool_remember(content="이전 세션이 남긴 큐 항목", force=True, flush=False)
+        other.tool_remember(role="user", content="이전 세션이 남긴 큐 항목", force=True, flush=False)
 
-        res = ad.tool_remember(content="내 세션의 새 사실", force=True, flush=True)
+        res = ad.tool_remember(role="user", content="내 세션의 새 사실", force=True, flush=True)
         self.assertEqual(res["my_status"], "committed")
         self.assertIsNotNone(res["my_memory_id"])
         self.assertIn(res["my_memory_id"], res["committed_ids"])
@@ -117,13 +117,13 @@ class TestV032Fixes(unittest.TestCase):
         self.assertEqual(mine["summary"], "내 세션의 새 사실")
 
         # 동일 내용 재전송 -> NOOP (기존 ID 반환)
-        again = ad.tool_remember(content="내 세션의 새 사실", force=True, flush=True)
+        again = ad.tool_remember(role="user", content="내 세션의 새 사실", force=True, flush=True)
         self.assertEqual(again["my_status"], "noop")
         self.assertEqual(again["my_memory_id"], res["my_memory_id"])
 
         # 오염 세션 remember -> hard_hitl 대기, own revision_id 반환
         ad.session.session_tainted = True
-        tainted = ad.tool_remember(content="오염 세션에서 저장 시도", force=True, flush=True)
+        tainted = ad.tool_remember(role="user", content="오염 세션에서 저장 시도", force=True, flush=True)
         self.assertEqual(tainted["my_status"], "queued_for_approval")
         self.assertIsNotNone(tainted["my_revision_id"])
 
