@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "packages" / "membridge-full" / "src"
+SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -176,6 +176,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--queries", type=Path, default=DEFAULT_QUERIES)
     parser.add_argument("--json", action="store_true", help="Print only the summary JSON")
     parser.add_argument("--verbose", action="store_true", help="Print one line per query")
+    parser.add_argument(
+        "--min-recall5",
+        type=float,
+        default=None,
+        help="Exit non-zero if recall@5 is below this threshold (CI gate, e.g. 0.9)",
+    )
     args = parser.parse_args(argv)
 
     corpus = load_jsonl(args.corpus)
@@ -190,28 +196,34 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return 0
+    else:
+        if args.verbose:
+            for d in details:
+                if d["style"] == "negative":
+                    verdict = "NEG-OK" if d["num_results"] == 0 else "NEG-FP"
+                else:
+                    verdict = f"rank={d['rank']}" if d["rank"] else "MISS"
+                print(f"[{verdict:6}] {d['id']:16} n={d['num_results']}  {d['query']}")
+            print()
 
-    if args.verbose:
-        for d in details:
-            if d["style"] == "negative":
-                verdict = "NEG-OK" if d["num_results"] == 0 else "NEG-FP"
-            else:
-                verdict = f"rank={d['rank']}" if d["rank"] else "MISS"
-            print(f"[{verdict:6}] {d['id']:16} n={d['num_results']}  {d['query']}")
-        print()
+        print("MemBridge retrieval eval")
+        print(f"  corpus={args.corpus.name} queries={summary['queries']} "
+              f"(positive={summary['positive_queries']}, negative={summary['negative_queries']})")
+        print(f"  recall@1={summary['recall@1']:.1%}  recall@3={summary['recall@3']:.1%}  "
+              f"recall@5={summary['recall@5']:.1%}  MRR={summary['mrr']:.3f}")
+        print(f"  zero_hit_rate={summary['zero_hit_rate']:.1%}  "
+              f"negative_fp_rate={summary['negative_false_positive_rate']:.1%}  "
+              f"mean_results={summary['mean_results']}")
+        for name, g in summary["by_group"].items():
+            print(f"  [{name:16}] n={g['n']:2}  recall@1={g['recall@1']:.1%}  "
+                  f"recall@5={g['recall@5']:.1%}  zero_hit={g['zero_hit_rate']:.1%}")
 
-    print("MemBridge retrieval eval")
-    print(f"  corpus={args.corpus.name} queries={summary['queries']} "
-          f"(positive={summary['positive_queries']}, negative={summary['negative_queries']})")
-    print(f"  recall@1={summary['recall@1']:.1%}  recall@3={summary['recall@3']:.1%}  "
-          f"recall@5={summary['recall@5']:.1%}  MRR={summary['mrr']:.3f}")
-    print(f"  zero_hit_rate={summary['zero_hit_rate']:.1%}  "
-          f"negative_fp_rate={summary['negative_false_positive_rate']:.1%}  "
-          f"mean_results={summary['mean_results']}")
-    for name, g in summary["by_group"].items():
-        print(f"  [{name:16}] n={g['n']:2}  recall@1={g['recall@1']:.1%}  "
-              f"recall@5={g['recall@5']:.1%}  zero_hit={g['zero_hit_rate']:.1%}")
+    if args.min_recall5 is not None and summary["recall@5"] < args.min_recall5:
+        print(
+            f"FAIL: recall@5 {summary['recall@5']:.4f} < --min-recall5 {args.min_recall5:.4f}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

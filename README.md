@@ -6,17 +6,28 @@
 
 **에이전트 비종속 로컬 장기기억 프레임워크** — AI 에이전트(Claude Code, Hermes 등)가 프로젝트·사용자 기억을 내 PC에서 안전하게 검색·저장·개정·폐기할 수 있게 해주는 MCP 서버 + 단일 작성자 데몬입니다.
 
-현재 **Full 모드**가 구현 기준이며, `membridge-lite`는 daemon-less CLI 초안으로만 보관합니다(재설계 예정).
+배포는 단일 패키지 **`membridge`** 입니다. 초기 초안이던 `membridge-lite`(daemon-less CLI)는 폐기했고, 공용 코어 벤더링(`core/` → `packages/`)도 제거해 `src/membridge`가 유일한 소스입니다.
 모든 기억은 로컬에 저장되며, 외부 API는 선택적으로만 사용합니다(임베딩/Judge를 켤 때만).
+
+## 목적과 로드맵
+
+MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기기억 기반입니다. 우선순위는 "질문에 답하는 검색기"보다 "사용자를 기억하는 비서"입니다.
+
+1. **기억을 쌓는다** — 대화·결정·선호·프로젝트 사실을 에이전트가 안전하게 저장·개정·폐기한다. (현재 구현의 중심)
+2. **결정을 분석한다** — 왜 그 선택을 했는지, 어떤 대안을 버렸는지(`contradicts`/`supersedes` 계보, 근거 엣지)를 추적한다.
+3. **사용자를 파악한다** — 반복되는 선호·판단 패턴을 요약(`pinned`/`CORE_PROFILE.md`, synthesis)해 사용자 모델을 만든다.
+4. **AI를 사용자의 분신처럼 쓴다** — 사용자의 맥락·판단 기준을 공유하는 대리 에이전트로 동작한다.
+
+현재 단계(1~2)에서 신뢰 경계(`trust_level`·taint·승인 티어)와 복구 가능한 단일 작성자 스토리지가 우선이며, 3~4단계 기능(synthesis 워커, 결정 분석/프로필 합성)은 이 기반 위에 올라갑니다.
 
 ## 주요 특징
 
-- **3분리 스토리지**: 사람이 읽는 `vault/`(읽기 전용 감사 뷰, 관리 마크다운) + 런타임 상태 `state.db`(SQLite) + 검색 인덱스 `index.db`(FTS5 + 선택적 sqlite-vec).
-- **단일 작성자 데몬**: `membridged`가 writer 락을 선획득하고 WAL을 직렬 소비. 파일 락·관리자 RPC·`--once`까지 동일 락으로 보호합니다.
+- **3분리 스토리지**: 사람이 읽는 `vault/`(관리 마크다운, frontmatter에 거버넌스 메타 스냅샷) + 런타임 상태 `state.db`(SQLite) + 검색 인덱스 `index.db`(FTS5 + 선택적 sqlite-vec).
+- **단일 작성자 데몬**: `membridged`가 writer 락을 선획득하고 WAL을 직렬 소비. 파일 락·관리자 RPC·`--once`까지 동일 락으로 보호합니다. IPC 연결은 연결당 스레드 + 30초 유휴 타임아웃.
 - **MCP 도구 10종**: `recall_index`, `get_memory`, `remember`, `revise_memory`, `retire_memory`, `finalize_turn`, `list_pending`, `search_archive`, `list_judge_queue`, `submit_judgments`.
-- **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`). 질의는 불용어 제거 후 FTS5 OR 질의로 완화해 질문형 문장도 회수되며, `scripts/eval_retrieval.py`로 recall@k를 측정합니다.
-- **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB에서 회전합니다.
-- **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC.
+- **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`). 질의는 불용어 제거 후 FTS5 OR 질의로 완화해 질문형 문장도 회수되며, `scripts/eval_retrieval.py`로 recall@k를 측정합니다(CI 게이트).
+- **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB(`judge.wal_rotate_bytes`)에서 회전합니다. 부팅 reconcile이 active·archive 색인을 모두 대사합니다.
+- **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다.
 - **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(로컬 Ollama 등 호환 API, 일일 토큰 예산·재시도·폴백).
 - **임베딩 모델 변경 감지**: 인덱스에 모델/차원 지문을 저장하고 불일치 시 `reindex_required`로 알리며, `membridge reindex`로 블루-그린 재색인합니다.
 
@@ -31,7 +42,7 @@
 ### GitHub Releases의 wheel 사용
 
 ```bash
-pip install https://github.com/kimkibon/membridge-memory/releases/latest/download/membridge_full-0.5.0-py3-none-any.whl
+pip install https://github.com/kimkibon/membridge-memory/releases/latest/download/membridge-0.6.0-py3-none-any.whl
 ```
 
 ### 소스에서 설치 (개발)
@@ -39,11 +50,8 @@ pip install https://github.com/kimkibon/membridge-memory/releases/latest/downloa
 ```bash
 git clone https://github.com/kimkibon/membridge-memory.git
 cd membridge-memory
-python scripts/sync_core.py --check
-pip install -e packages/membridge-full
+pip install -e .
 ```
-
-> **주의**: `membridge-full`과 `membridge-lite`는 같은 import 패키지(`membridge`)를 사용합니다. 같은 가상환경에 동시 설치하지 마세요.
 
 ## 빠른 시작
 
@@ -68,7 +76,7 @@ membridged --home ~/.membridge
 }
 ```
 
-에이전트에게는 `packages/membridge-full/skills/membridge-full/SKILL.md`를 스킬로 제공하세요(wheel에는 `membridge/skills/membridge-full/SKILL.md`로 포함됨).
+에이전트에게는 `skills/membridge/SKILL.md`를 스킬로 제공하세요(wheel에는 `membridge/skills/membridge/SKILL.md`로 포함됨). 비서형 사용에서는 사용자가 직접 말한 사실·선호를 `remember(role="user")`로, 에이전트가 추론·요약한 내용을 기본값(`role="agent"`)으로 저장하는 것이 기본 정책입니다.
 
 ## MCP 도구
 
@@ -76,7 +84,7 @@ membridged --home ~/.membridge
 |---|---|
 | `recall_index(query, kinds?, limit?)` | 1단계 요약 검색(RRF, `conflict_with`/`contradicts` 동반) |
 | `get_memory(ids)` | 2단계 본문 로드(읽기 시점 SHA-256 검증, 변조본 차단) |
-| `remember(content, ..., force, flush, edges, scope)` | 신규 기억 큐잉(WAL) 또는 즉시 반영, 충돌 시 `needs_revise` |
+| `remember(content, ..., force, flush, edges, scope, role)` | 신규 기억 큐잉(WAL) 또는 즉시 반영, 충돌 시 `needs_revise`. `role="agent"`(기본) 또는 `"user"` |
 | `revise_memory(request_id, target_id, new_summary, new_body, reason, edges?)` | 기존 기억 개정(훅 지원 시 staged, 미지원 시 승인 대기) |
 | `retire_memory(request_id, target_id, reason, target_status)` | 기억 보관/폐기 |
 | `finalize_turn(tainted?, user_utterance?, user_event_id?)` | 턴 종료 훅: staged 개정 확정 |
@@ -98,7 +106,7 @@ membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
 
 ## 설정 (`~/.membridge/config.yaml`)
 
-기본값은 `core/membridge/default.yaml`이며 홈의 `config.yaml`과 병합됩니다.
+기본값은 `src/membridge/default.yaml`이며 홈의 `config.yaml`과 병합됩니다.
 
 ```yaml
 embedding:
@@ -113,6 +121,7 @@ judge:
   timeout_seconds: 30
   max_retries: 2
   wal_flush_interval_seconds: 60
+  wal_rotate_bytes: 1048576   # 소비 완료된 WAL 회전 임계(0=비활성)
   base_url: "http://127.0.0.1:11434/v1"
   model_id: ""
   api_key_env: "OPENAI_API_KEY"
@@ -146,14 +155,15 @@ membridge --home ~/.membridge reindex
 - Pre-WAL 마스킹은 알려진 패턴·고엔트로피 규칙 기반이며 짧은 평문 시크릿은 탐지하지 못합니다.
 - `admin.token`/`membridged.token`은 같은 OS 사용자가 읽을 수 있으므로 사고·우회 방지용 방어층입니다(OS 계정 격리 수준의 보안은 아님).
 - `openai_compatible` Judge는 선택한 서버로 마스킹된 기억 텍스트를 전송합니다. 외부 전송을 원하지 않으면 `heuristic` 또는 `host`를 사용하세요.
+- `remember` 기본값은 `agent_generated`이며 휴리스틱 Judge에서는 `batch_digest` 승인 대기로 남습니다. 자동 커밋이 필요하면 사용자 발화에 한해 `role="user"`를 명시하거나 host Judge에서 신뢰도를 판정하세요.
+- 거버넌스 메타(Vault frontmatter의 `trust_level`/`importance`/`taint_flags`)는 작성 시점 스냅샷입니다. 이후 바뀌는 `pinned`/`status`는 state events·스냅샷·tombstone 사이드카가 원천이므로, 이벤트 아카이브까지 모두 삭제하면 핀 상태는 복원되지 않습니다.
 - `git.auto_commit_on_session_end`는 아직 실행기가 연결되지 않은 예약 설정입니다.
 - 이벤트 아카이브(`state_events.<epoch>.jsonl`)는 자동 삭제되지 않습니다(수동 정리).
-- `membridge-lite`는 초안이며 Full의 일부 보호 기능이 아직 없습니다.
 - agent 스코프 핀은 프로젝트별 `CORE_PROFILE.md`에 노출되지 않습니다(의도).
 
 ## 설계 문서
 
-최신 설계 문서(Master **v0.14**, Ch.1~5 **v0.11**)를 GitHub에서 바로 읽을 수 있는 Markdown과 원본 DOCX로 함께 제공합니다:
+최신 설계 문서(Master **v0.14**, Ch.1~5 **v0.11**)를 GitHub에서 바로 읽을 수 있는 Markdown과 원본 DOCX로 함께 제공합니다. 설계 문서는 듀얼 배포 시절에 작성된 이력 문서이며, 현재 구현 구조는 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)를 기준으로 합니다.
 - [docs/design/README.md](docs/design/README.md) — 문서 목록 및 버전
 - [docs/design/MemBridge_Design_v0.14.md](docs/design/MemBridge_Design_v0.14.md) — 마스터 설계서
 - `docs/design/MemBridge_Ch1~Ch5_*_v0.11.md` — 스토리지/데몬/보안/검색·GC/에이전트 통합 상세
@@ -162,30 +172,29 @@ membridge --home ~/.membridge reindex
 ## 저장소 구조
 
 ```text
-core/membridge/                # 공용 코어 단일 소스 (storage, retrieval, security, daemon 코어, 설정)
-packages/membridge-full/       # Full 배포: membridge, membridged, membridge-mcp + MCP 어댑터 + 관리 CLI + 테스트
-packages/membridge-lite/       # Lite 초안 배포: membridge-lite 전용
-scripts/sync_core.py           # core/ → packages vendoring 복사 / --check 검증 (manifest 기반 고아 검출)
+src/membridge/                 # 단일 패키지 소스 (storage, retrieval, security, daemon, mcp, cli)
+skills/membridge/SKILL.md      # 에이전트용 사용 프로토콜 (wheel에 포함)
+tests/                         # 단위/회귀 테스트 (unittest, stdlib-only 경로 지원)
+scripts/eval_retrieval.py      # 검색 품질 평가 하네스 (scripts/eval/ 골든셋)
 docs/ARCHITECTURE.md           # 영문 아키텍처 요약
 docs/design/                   # 최신 설계 문서 (Markdown + DOCX 원본)
 .github/workflows/             # CI 및 릴리스 워크플로
+pyproject.toml                 # hatchling 빌드, membridge/membridged/membridge-mcp 진입점
 ```
-
-공용 모듈은 반드시 `core/membridge/`에서 수정한 뒤 `python scripts/sync_core.py`로 반영합니다.
 
 ## 개발과 테스트
 
 ```bash
-python scripts/sync_core.py --check
-cd packages/membridge-full && PYTHONPATH=src python -m unittest discover -s tests -v
-cd packages/membridge-lite && PYTHONPATH=src python -m unittest discover -s tests -v
+pip install -e ".[dev]"          # 개발 의존성 포함
+python -m unittest discover -s tests -v
+python -m pytest tests -q
+python scripts/eval_retrieval.py --min-recall5 0.9
 ```
 
-로컬 wheel 빌드:
+로컬 배포 빌드:
 
 ```bash
-python -m build --outdir dist packages/membridge-full
-python -m build --outdir dist packages/membridge-lite
+python -m build --outdir dist
 ```
 
 ## 라이선스
