@@ -288,11 +288,17 @@ class MemBridgeMCPAdapter:
         flush: bool = False,
         edges: Optional[list[dict[str, Any]]] = None,
         scope: Optional[str] = None,
+        role: str = "agent",
     ) -> dict[str, Any]:
-        """신규 기억 큐잉: 정밀 FTS 충돌 검사(force=True로 우회 가능) + 선택적 즉시 소비(flush=True로 read-your-writes 지원)."""
+        """신규 기억 큐잉: 정밀 FTS 충돌 검사(force=True로 우회 가능) + 선택적 즉시 소비(flush=True로 read-your-writes 지원).
+
+        role: 이 호출자를 기본 'agent'로 본다(WAL trust_level=agent_generated). 사용자의 명시적 발화를
+        그대로 옮기는 경우에만 role='user'를 지정한다(user_direct 자동 커밋 경로).
+        """
         req_scope = scope or self.session.project_scope
         if req_scope not in self.session.allowed_scopes:
             raise ScopeForbiddenError(f"FORBIDDEN_SCOPE: {req_scope}")
+        wal_role = "user" if str(role).strip().lower() == "user" else "agent"
         edge_norm, edge_masked, edge_err = self._validate_edges(edges, base_scope=req_scope)
         if edge_err is not None:
             return {**edge_err, "meta": self._meta()}
@@ -320,7 +326,7 @@ class MemBridgeMCPAdapter:
             self.daemon.paths,
             session_id=self.session.session_id,
             scope=req_scope,
-            role="user",
+            role=wal_role,
             tainted=self.session.session_tainted,
             text=content,
             event_time=event_time,

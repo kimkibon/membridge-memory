@@ -115,8 +115,8 @@ class TestV08AiReviewFixes(unittest.TestCase):
     def test_p0_4_flush_response_hides_other_project_ids(self) -> None:
         ad_a = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="agentA")
         ad_b = MemBridgeMCPAdapter(self.daemon, project_id="B", agent_id="agentB")
-        ad_b.tool_remember(content="프로젝트 B 전용 기억 규칙", force=True, flush=False)
-        resp = ad_a.tool_remember(content="프로젝트 A 전용 기억 규칙", force=True, flush=True)
+        ad_b.tool_remember(role="user", content="프로젝트 B 전용 기억 규칙", force=True, flush=False)
+        resp = ad_a.tool_remember(role="user", content="프로젝트 A 전용 기억 규칙", force=True, flush=True)
         bid = self.daemon.state_conn.execute(
             "SELECT id FROM memory_state WHERE scope='project/B' AND status='active'"
         ).fetchone()["id"]
@@ -216,14 +216,14 @@ class TestV08AiReviewFixes(unittest.TestCase):
     # P1-4: MCP remember의 scope 허용 (global/user 포함)
     def test_p1_4_mcp_remember_accepts_allowed_scope(self) -> None:
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        r = ad.tool_remember(content="전역 선호 규칙 데이터베이스", force=True, flush=True, scope="global/user")
+        r = ad.tool_remember(role="user", content="전역 선호 규칙 데이터베이스", force=True, flush=True, scope="global/user")
         self.assertEqual(r["my_status"], "committed")
         row = self.daemon.state_conn.execute(
             "SELECT scope FROM memory_state WHERE id = ?", (r["my_memory_id"],)
         ).fetchone()
         self.assertEqual(row["scope"], "global/user")
         with self.assertRaises(ScopeForbiddenError):
-            ad.tool_remember(content="남의 프로젝트", force=True, scope="project/B")
+            ad.tool_remember(role="user", content="남의 프로젝트", force=True, scope="project/B")
 
     # P2: 스냅샷이 access_count/last_accessed_at/synthesis_sources를 보존
     def test_p2_snapshot_restores_access_and_synthesis_fields(self) -> None:

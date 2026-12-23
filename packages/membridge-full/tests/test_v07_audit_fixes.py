@@ -123,7 +123,7 @@ class TestV07AuditFixes(unittest.TestCase):
     def test_c5_commit_time_edge_revalidation_drops_dangling(self) -> None:
         tgt = self._add("곧 삭제될 타깃")
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        q = ad.tool_remember(
+        q = ad.tool_remember(role="user", 
             content="새 사실 데이터베이스 규칙", edges=[{"target_id": tgt, "relation": "depends_on"}], flush=False
         )
         self.assertEqual(q["status"], "queued")
@@ -150,11 +150,11 @@ class TestV07AuditFixes(unittest.TestCase):
     def test_c2_tainted_noop_edges_require_approval(self) -> None:
         target = self._add("타깃 규칙")
         clean = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="clean")
-        r1 = clean.tool_remember(content="중복 문장 테스트 데이터베이스", force=True, flush=True)
+        r1 = clean.tool_remember(role="user", content="중복 문장 테스트 데이터베이스", force=True, flush=True)
         dup_id = r1["my_memory_id"]
         tainted = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="evil")
         tainted.session.session_tainted = True
-        r2 = tainted.tool_remember(
+        r2 = tainted.tool_remember(role="user", 
             content="중복 문장 테스트 데이터베이스", force=False, flush=True,
             edges=[{"target_id": target, "relation": "contradicts"}],
         )
@@ -186,9 +186,9 @@ class TestV07AuditFixes(unittest.TestCase):
     def test_edge_ledger_records_noop_and_restores_after_event_loss(self) -> None:
         target = self._add("기준 타깃 규칙")
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        r1 = ad.tool_remember(content="원장 중복 문장 데이터베이스", force=True, flush=True)
+        r1 = ad.tool_remember(role="user", content="원장 중복 문장 데이터베이스", force=True, flush=True)
         dup_id = r1["my_memory_id"]
-        r2 = ad.tool_remember(
+        r2 = ad.tool_remember(role="user", 
             content="원장 중복 문장 데이터베이스", force=False, flush=True,
             edges=[{"target_id": target, "relation": "contradicts", "reason": "감사 근거"}],
         )

@@ -188,15 +188,15 @@ class TestV033AuditFixes(unittest.TestCase):
             idempotency_key="m1",
         )
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        res = ad.tool_remember(content="메모\n데이터베이스는 PostgreSQL 사용")
+        res = ad.tool_remember(role="user", content="메모\n데이터베이스는 PostgreSQL 사용")
         self.assertEqual(res["status"], "needs_revise")
 
     # I9: 완전 동일 문장은 NOOP으로 처리되어 confirm_count 증가
     def test_duplicate_remember_takes_noop_path(self) -> None:
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        r1 = ad.tool_remember(content="데이터베이스는 SQLite WAL 사용한다", flush=True)
+        r1 = ad.tool_remember(role="user", content="데이터베이스는 SQLite WAL 사용한다", flush=True)
         self.assertEqual(r1["my_status"], "committed")
-        r2 = ad.tool_remember(content="데이터베이스는 SQLite WAL 사용한다", flush=True)
+        r2 = ad.tool_remember(role="user", content="데이터베이스는 SQLite WAL 사용한다", flush=True)
         self.assertEqual(r2["my_status"], "noop")
         self.assertEqual(r2["my_memory_id"], r1["my_memory_id"])
         row = self.daemon.state_conn.execute(

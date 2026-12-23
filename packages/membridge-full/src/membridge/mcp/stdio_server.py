@@ -94,11 +94,14 @@ def create_mcp_server(
         flush: bool = False,
         edges: Optional[list[dict[str, Any]]] = None,
         scope: Optional[str] = None,
+        role: str = "agent",
     ) -> dict[str, Any]:
         """신규 기억 큐잉 (충돌 시 needs_revise 반환; 독립 사실이면 force=True; 즉시 반영/조회는 flush=True).
 
         edges: [{target_id, relation: contradicts|derived_from|depends_on, reason?}] 최대 20개.
         scope: 생략 시 project/<project_id>. 'global/user' 등 세션 허용 스코프 지정 가능.
+        role: 기본 'agent'(=agent_generated, 휴리스틱 모드에서는 승인 대기). 사용자의 명시적 발화를
+        그대로 전달할 때만 'user'를 지정한다(=user_direct, 자동 커밋 가능).
         """
         return call(
             "remember",
@@ -110,6 +113,7 @@ def create_mcp_server(
                 "flush": flush,
                 "edges": edges or [],
                 "scope": scope,
+                "role": role,
             },
         )
 

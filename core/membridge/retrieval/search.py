@@ -68,6 +68,48 @@ _CONFLICT_STOP_TOKENS = frozenset(
 )
 
 
+# P0-1: 질의측 불용어. FTS5는 공백으로 나열한 토큰을 암묵적 AND로 해석하므로 질문형 문장의
+# 기능어/의문사 2-gram이 결과를 0건으로 만든다. 문서 토큰은 그대로 두고 질의 토큰만 걸러 OR
+# 질의로 완화한다(bm25가 질의 토큰을 더 많이 포함한 문서를 상위로 올린다).
+_QUERY_STOP_TOKENS = frozenset(
+    {
+        # English function words / question words
+        "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by",
+        "can", "could", "did", "do", "does", "for", "from", "had", "has", "have",
+        "he", "her", "here", "his", "how", "i", "if", "in", "into", "is", "it",
+        "its", "may", "me", "might", "must", "my", "no", "not", "of", "on", "or",
+        "our", "per", "she", "should", "so", "than", "that", "the", "their", "them",
+        "then", "there", "these", "they", "this", "those", "to", "use", "used",
+        "using", "was", "we", "were", "what", "when", "where", "which", "who",
+        "why", "will", "with", "would", "you", "your",
+        # Korean single-syllable particles / question words
+        "가", "과", "는", "도", "를", "로", "및", "뭐", "몇", "에", "와", "은", "을",
+        "의", "이", "좀", "왜",
+        # Korean question / ending bigrams
+        "가나", "가요", "거야", "건가", "게요", "그래", "까요", "나요", "니까", "니다",
+        "되나", "되는", "되어", "됩니", "되었", "됐나", "려면", "래서", "무엇", "뭐가",
+        "뭐야", "어느", "어디", "어떤", "어떻", "없나", "없어", "있나", "있어", "인가",
+        "인지", "일까", "이었", "였나", "합니", "하면", "해도", "하나", "했나", "했지",
+        "할까",
+    }
+)
+
+_QUERY_TOKEN_LIMIT = 32
+
+
+def _build_fts_match_query(query: str) -> str:
+    """질의를 FTS5 OR 질의로 변환한다(불용어 제거, 전부 걸러지면 원본 토큰으로 폴백).
+
+    tokenize_ko_en이 만든 토큰은 [0-9A-Za-z_]+ 또는 한글 2-gram뿐이라 FTS5 구문 주입이 없다.
+    """
+    raw_tokens = list(dict.fromkeys(tokenize_ko_en(query).split()))
+    if not raw_tokens:
+        return ""
+    filtered = [t for t in raw_tokens if t not in _QUERY_STOP_TOKENS]
+    tokens = (filtered or raw_tokens)[:_QUERY_TOKEN_LIMIT]
+    return " OR ".join(f'"{t}"' for t in tokens)
+
+
 def resolve_latest_active_id(state_conn: sqlite3.Connection, memory_id: str) -> Optional[str]:
     """supersedes 체인을 따라 현재 active & ok 상태인 최신 원자 ID를 해석한다."""
     visited: set[str] = set()
@@ -197,7 +239,7 @@ def recall_index(
                 vec_ranks[mid] = rank
 
     fts_ranks: dict[str, int] = {}
-    q_tokens = tokenize_ko_en(query)
+    q_tokens = _build_fts_match_query(query)
     if q_tokens:
         params: list[Any] = [q_tokens, *scopes_list]
         kind_clause = ""
@@ -364,7 +406,7 @@ def search_archive(
     """보관/대체 이력 전용 텍스트 검색 (active 색인과 완전 격리, 한글 summary_tokens 2-gram 지원)."""
     if not allowed_scopes:
         return []
-    q_tokens = tokenize_ko_en(query)
+    q_tokens = _build_fts_match_query(query)
     if not q_tokens:
         return []
 

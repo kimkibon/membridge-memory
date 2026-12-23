@@ -155,7 +155,7 @@ class TestPhase11Full(unittest.TestCase):
         target = self._add("배포 환경은 리눅스")
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890"
-        res = ad.tool_remember(
+        res = ad.tool_remember(role="user", 
             content="보안 규칙: 비밀번호는 90일마다 교체",
             force=True, flush=True,
             edges=[{"target_id": target, "relation": "contradicts", "reason": f"근거 {secret}"}],
@@ -177,18 +177,18 @@ class TestPhase11Full(unittest.TestCase):
         self.assertIn("contradicts", txt)
 
         # 검증 실패 케이스
-        bad_rel = ad.tool_remember(content="x", force=True, edges=[{"target_id": target, "relation": "supersedes"}])
+        bad_rel = ad.tool_remember(role="user", content="x", force=True, edges=[{"target_id": target, "relation": "supersedes"}])
         self.assertEqual(bad_rel["error_code"], "INVALID_EDGE_RELATION")
-        missing = ad.tool_remember(content="x", force=True, edges=[{"target_id": "mem_NOPE", "relation": "depends_on"}])
+        missing = ad.tool_remember(role="user", content="x", force=True, edges=[{"target_id": "mem_NOPE", "relation": "depends_on"}])
         self.assertEqual(missing["error_code"], "EDGE_TARGET_NOT_FOUND")
-        too_many = ad.tool_remember(
+        too_many = ad.tool_remember(role="user", 
             content="x", force=True,
             edges=[{"target_id": target, "relation": "depends_on"}] * 21,
         )
         self.assertEqual(too_many["error_code"], "TOO_MANY_EDGES")
         other = self._add("다른 프로젝트 기억", scope="project/B")
         with self.assertRaises(ScopeForbiddenError):
-            ad.tool_remember(content="x", force=True, edges=[{"target_id": other, "relation": "depends_on"}])
+            ad.tool_remember(role="user", content="x", force=True, edges=[{"target_id": other, "relation": "depends_on"}])
 
     def test_revise_edges_merge_and_noop_attach(self) -> None:
         a = self._add("기준 기억 알파")
@@ -212,15 +212,15 @@ class TestPhase11Full(unittest.TestCase):
         self.assertIn((a, "derived_from"), edges)
 
         # 완전 동일 문장 재등록(NOOP) + edges → 기존 메모리에 부착
-        r1_dup = ad.tool_remember(content="중복 문장 테스트 데이터베이스", force=True, flush=True)
+        r1_dup = ad.tool_remember(role="user", content="중복 문장 테스트 데이터베이스", force=True, flush=True)
         dup_id = r1_dup["my_memory_id"]
-        r2_dup = ad.tool_remember(
+        r2_dup = ad.tool_remember(role="user", 
             content="중복 문장 테스트 데이터베이스", force=False, flush=True,
             edges=[{"target_id": b, "relation": "contradicts"}],
         )
         # force=False 경로에서도 완전 동일 문장은 충돌 없이 NOOP으로 처리되어야 함
         if r2_dup.get("my_status") == "needs_revise":
-            r2_dup = ad.tool_remember(
+            r2_dup = ad.tool_remember(role="user", 
                 content="중복 문장 테스트 데이터베이스", force=False, flush=True,
                 edges=[{"target_id": b, "relation": "contradicts"}],
             )
@@ -241,7 +241,7 @@ class TestPhase11Full(unittest.TestCase):
         target = self._add("대상 기억")
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         ad.session.session_tainted = True
-        res = ad.tool_remember(
+        res = ad.tool_remember(role="user", 
             content="외부 유래 새 규칙 데이터", force=True, flush=True,
             edges=[{"target_id": target, "relation": "depends_on", "reason": "근거"}],
         )

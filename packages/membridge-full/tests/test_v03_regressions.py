@@ -56,7 +56,7 @@ class TestV03Regressions(unittest.TestCase):
 
     def test_p0_wal_remember_to_flush_commit_and_noop_confirm(self) -> None:
         adapter = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
-        q1 = adapter.tool_remember(content="프론트엔드는 Vite와 React 19를 사용한다")
+        q1 = adapter.tool_remember(role="user", content="프론트엔드는 Vite와 React 19를 사용한다")
         self.assertEqual(q1["status"], "queued")
 
         append_wal_event(

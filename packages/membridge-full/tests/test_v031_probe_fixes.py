@@ -125,7 +125,7 @@ class TestV031ProbeFixes(unittest.TestCase):
             "캐시는 Redis 7 사용",
             "빌드 도구는 hatchling 사용",
         ):
-            resp = adapter.tool_remember(content=text, flush=True)
+            resp = adapter.tool_remember(role="user", content=text, flush=True)
             self.assertEqual(resp["status"], "committed", msg=f"False conflict on: {text} -> {resp}")
             self.assertEqual(len(resp["committed_ids"]), 1)
 
@@ -134,11 +134,11 @@ class TestV031ProbeFixes(unittest.TestCase):
         self.assertEqual(len(rec["items"]), 1)
 
         # 진짜 같은 주제의 충돌("데이터베이스는 PostgreSQL 사용")은 정확히 needs_revise로 잡힘
-        real_conf = adapter.tool_remember(content="데이터베이스는 PostgreSQL 사용")
+        real_conf = adapter.tool_remember(role="user", content="데이터베이스는 PostgreSQL 사용")
         self.assertEqual(real_conf["status"], "needs_revise")
 
         # 에이전트가 독립 사실이라 판단해 force=True를 주면 정상 저장됨
-        forced = adapter.tool_remember(content="보조 분석 데이터베이스는 DuckDB 사용", force=True, flush=True)
+        forced = adapter.tool_remember(role="user", content="보조 분석 데이터베이스는 DuckDB 사용", force=True, flush=True)
         self.assertEqual(forced["status"], "committed")
 
     def test_p1_3_short_facts_preserved_while_greetings_dropped(self) -> None:
@@ -146,11 +146,11 @@ class TestV031ProbeFixes(unittest.TestCase):
         adapter = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         short_facts = ["Vue", "CSS", "리액트", "집 임대"]
         for fact in short_facts:
-            res = adapter.tool_remember(content=fact, force=True, flush=True)
+            res = adapter.tool_remember(role="user", content=fact, force=True, flush=True)
             self.assertEqual(res["status"], "committed", msg=f"Short fact dropped: {fact}")
 
         for trivial in ("안녕", "ㅇㅋ", "ok", "?"):
-            res = adapter.tool_remember(content=trivial, force=True, flush=True)
+            res = adapter.tool_remember(role="user", content=trivial, force=True, flush=True)
             self.assertEqual(res["status"], "flushed")
             self.assertEqual(res["committed_ids"], [])
 
@@ -188,8 +188,8 @@ class TestV031ProbeFixes(unittest.TestCase):
         server = MemBridgeIPCServer(self.daemon, transport="tcp")
         server.start(background=True)
         try:
-            adapter.tool_remember(content="오염된 세션에서 저장 시도한 문장", force=True, flush=False)
-            clean_adapter.tool_remember(content="클린 세션에서 CLI IPC 위임 테스트 문장", force=True, flush=False)
+            adapter.tool_remember(role="user", content="오염된 세션에서 저장 시도한 문장", force=True, flush=False)
+            clean_adapter.tool_remember(role="user", content="클린 세션에서 CLI IPC 위임 테스트 문장", force=True, flush=False)
             out = io.StringIO()
             with redirect_stdout(out):
                 rc = cli_app(["--home", str(self.paths.home), "flush-wal"])

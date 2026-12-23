@@ -59,18 +59,18 @@ class TestV09PostReviewFixes(unittest.TestCase):
         m_global = self._add("전역 규칙", scope="global/user")
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         # project 기준: global/user 허용, agent 스코프 타깃은 일관되게 거부
-        ok = ad.tool_remember(
+        ok = ad.tool_remember(role="user", 
             content="프로젝트 규칙 데이터베이스", force=True, flush=True,
             edges=[{"target_id": m_global, "relation": "depends_on"}],
         )
         self.assertEqual(ok["my_status"], "committed")
         with self.assertRaises(ScopeForbiddenError):
-            ad.tool_remember(
+            ad.tool_remember(role="user", 
                 content="에이전트 타깃 참조", force=True,
                 edges=[{"target_id": m_agent, "relation": "depends_on"}],
             )
         # agent 스코프 기준 기억은 같은 agent 스코프 타깃 엣지 허용
-        ok2 = ad.tool_remember(
+        ok2 = ad.tool_remember(role="user", 
             content="에이전트 범위 규칙", force=True, flush=True, scope="agent/hermes",
             edges=[{"target_id": m_agent, "relation": "contradicts"}],
         )
