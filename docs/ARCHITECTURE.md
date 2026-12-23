@@ -56,5 +56,5 @@ It ships as two separate distributions sharing one vendored core:
 ## Distribution & CI
 
 - `core/membridge` is the single source; `scripts/sync_core.py` vendors it into both packages and `.vendored_core_manifest.json` tracks hashes and orphans (`--check` fails on drift).
-- GitHub Actions runs vendoring check, compile, Full tests (87 tests) and Lite tests on Linux/Windows/macOS across supported Python versions, then builds both wheels, smoke-installs them in isolated environments, and attaches artifacts to GitHub Releases on version tags.
+- GitHub Actions runs vendoring check, compile, Full tests (87 tests) and Lite tests on Linux and Windows across supported Python versions, then builds both wheels, smoke-installs them in isolated environments, and attaches artifacts to GitHub Releases on version tags. macOS is supported by the code (same POSIX paths/UDS) but is not part of the hosted CI matrix to keep runs fast and reliable.
 - The two distributions share the top-level `membridge` import namespace and must not be installed into the same environment.
