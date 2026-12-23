@@ -1,0 +1,31 @@
+home_dir: "~/.membridge"
+ipc:
+  transport: "auto"
+embedding:
+  provider: "none"
+  model_id: "default"
+  dim: 1024
+  base_url: "http://127.0.0.1:11434"
+  api_key_env: ""
+  timeout_seconds: 15
+profile:
+  total_token_budget: 1200
+  global_pinned_budget: 250
+  project_pinned_budget: 400
+  snapshot_budget: 400
+gc:
+  project_active_limit: 1000
+  global_active_limit: 500
+  protect_importance_threshold: 0.8
+  interval_seconds: 300
+judge:
+  mode: "heuristic"          # heuristic | host | openai_compatible
+  daily_token_limit: 500000
+  timeout_seconds: 30
+  max_retries: 2
+  wal_flush_interval_seconds: 60
+  base_url: "http://127.0.0.1:11434/v1"
+  model_id: ""
+  api_key_env: "OPENAI_API_KEY"
+git:
+  auto_commit_on_session_end: false

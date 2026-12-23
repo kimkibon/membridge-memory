@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vendoring:
+    name: Vendoring check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Verify vendored core matches core/
+        run: python scripts/sync_core.py --check
+
+  full-tests:
+    name: Full tests (${{ matrix.os }} / py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python-version: "3.14"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile check
+        run: python -m compileall -q core packages/membridge-full/src packages/membridge-full/tests
+      - name: Run Full unit tests (stdlib-only path)
+        working-directory: packages/membridge-full
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+  full-tests-with-deps:
+    name: Full tests with optional deps (ubuntu / py3.13)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install package with dev extras
+        run: python -m pip install -e "./packages/membridge-full[dev]"
+      - name: Run Full unit tests (with pyyaml / sqlite-vec installed)
+        working-directory: packages/membridge-full
+        run: python -m unittest discover -s tests -v
+
+  lite-tests:
+    name: Lite tests (py${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run Lite unit tests
+        working-directory: packages/membridge-lite
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+
+  wheels:
+    name: Build wheels & smoke install
+    runs-on: ubuntu-latest
+    needs: [vendoring, full-tests, lite-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build wheels and sdists
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --outdir dist/full packages/membridge-full
+          python -m build --outdir dist/lite packages/membridge-lite
+          ls -la dist/full dist/lite
+      - name: Smoke install Full wheel in isolated venv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-full"
+          "$RUNNER_TEMP/venv-full/bin/pip" install --upgrade pip >/dev/null
+          "$RUNNER_TEMP/venv-full/bin/pip" install dist/full/*.whl
+          "$RUNNER_TEMP/venv-full/bin/membridge" --help >/dev/null
+          "$RUNNER_TEMP/venv-full/bin/membridge" --home "$RUNNER_TEMP/mb-home" verify | tee /tmp/verify.json
+          "$RUNNER_TEMP/venv-full/bin/python" - <<'PY'
+          from importlib.resources import files
+          import membridge
+          assert files("membridge").joinpath("skills/membridge-full/SKILL.md").is_file()
+          print("membridge", membridge.__version__, "skill packaged OK")
+          PY
+      - name: Smoke install Lite wheel in isolated venv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-lite"
+          "$RUNNER_TEMP/venv-lite/bin/pip" install --upgrade pip >/dev/null
+          "$RUNNER_TEMP/venv-lite/bin/pip" install dist/lite/*.whl
+          "$RUNNER_TEMP/venv-lite/bin/membridge-lite" --help >/dev/null
+          "$RUNNER_TEMP/venv-lite/bin/python" - <<'PY'
+          from importlib.resources import files
+          import membridge
+          assert files("membridge").joinpath("skills/membridge-lite/SKILL.md").is_file()
+          print("membridge-lite", membridge.__version__, "skill packaged OK")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ github.sha }}
+          path: dist/**
+          if-no-files-found: error

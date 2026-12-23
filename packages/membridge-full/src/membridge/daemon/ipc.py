@@ -1,0 +1,404 @@
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import socket
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from membridge.daemon.profile_renderer import render_core_profile
+from membridge.daemon.core import MemBridgeDaemon
+from membridge.daemon.transactions import ConflictError, ScopeForbiddenError
+from membridge.mcp.adapter import MemBridgeMCPAdapter
+from membridge.security.gate import approve_pending_revision, finalize_turn_mutations
+
+from membridge.daemon.lockfile import DaemonLockError, ExclusiveFileLock
+
+
+def _supports_unix_socket() -> bool:
+    return hasattr(socket, "AF_UNIX") and os.name != "nt"
+
+
+class MemBridgeIPCServer:
+    """단일 작성자 JSON-RPC 서버 (Unix: 0600 UDS / Windows·TCP: 127.0.0.1 + 세션 인증 토큰)."""
+
+    MAX_IPC_SESSIONS = 256
+    """v0.9(R4): 세션 레지스트리 상한(초과 시 LRU 세션 축출, stdio 어댑터는 재바인딩으로 복구)."""
+
+    def __init__(
+        self,
+        daemon: MemBridgeDaemon,
+        *,
+        socket_path: Optional[Path] = None,
+        transport: str = "auto",
+        lock: Optional[ExclusiveFileLock] = None,
+        max_sessions: int = MAX_IPC_SESSIONS,
+    ) -> None:
+        self.daemon = daemon
+        self.run_dir = daemon.paths.run_dir
+        self.socket_path = socket_path or (self.run_dir / "membridged.sock")
+        self.port_path = self.run_dir / "membridged.port"
+        self.token_path = self.run_dir / "membridged.token"
+        self._owns_lock = lock is None
+        self.lock = lock or ExclusiveFileLock(self.run_dir / "membridged.lock")
+
+        if transport == "auto":
+            self.transport = "unix" if _supports_unix_socket() else "tcp"
+        else:
+            self.transport = transport
+
+        self.tcp_port: Optional[int] = None
+        self.auth_token: Optional[str] = None
+        self._sock: Optional[socket.socket] = None
+        self._bound = False
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._write_lock = threading.Lock()
+        self._sessions: dict[str, MemBridgeMCPAdapter] = {}
+        self._session_last_used: dict[str, float] = {}
+        self._max_sessions = max(1, int(max_sessions))
+
+    def start(self, *, background: bool = True) -> None:
+        if self._owns_lock:
+            self.lock.acquire()
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.transport == "unix":
+            if not hasattr(socket, "AF_UNIX"):
+                if self._owns_lock:
+                    self.lock.release()
+                raise RuntimeError("AF_UNIX is not supported on this platform; use transport='tcp' or 'auto'.")
+            if self.socket_path.exists():
+                self.socket_path.unlink()
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(self.socket_path))
+            os.chmod(self.socket_path, 0o600)
+        elif self.transport == "tcp":
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            self.tcp_port = int(srv.getsockname()[1])
+            self.auth_token = secrets.token_hex(32)
+            self.port_path.write_text(str(self.tcp_port) + "\n", encoding="utf-8")
+            self.token_path.write_text(self.auth_token + "\n", encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(self.token_path, 0o600)
+        else:
+            if self._owns_lock:
+                self.lock.release()
+            raise ValueError(f"Unsupported transport: {self.transport}")
+
+        srv.listen(32)
+        srv.settimeout(0.2)
+        self._sock = srv
+        self._bound = True
+
+        if background:
+            self._thread = threading.Thread(target=self._serve_loop, daemon=True)
+            self._thread.start()
+        else:
+            self._serve_loop()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+        # 락 획득/바인딩에 성공한 인스턴스만 런타임 파일을 지워 경합 패자가 승자의 파일을 삭제하지 않도록 보호
+        if self._bound:
+            for p in (self.socket_path, self.port_path, self.token_path):
+                if p.exists():
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+            self._bound = False
+        if self._owns_lock:
+            self.lock.release()
+
+    def _serve_loop(self) -> None:
+        assert self._sock is not None
+        while not self._stop_event.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                self._handle_connection(conn)
+
+    def _handle_connection(self, conn: socket.socket) -> None:
+        reader = conn.makefile("r", encoding="utf-8")
+        writer = conn.makefile("w", encoding="utf-8")
+        for line in reader:
+            if not line.strip():
+                continue
+            req_id = None
+            try:
+                req = json.loads(line)
+                req_id = req.get("id")
+                if self.transport == "tcp":
+                    provided = str(req.get("auth_token", ""))
+                    if not self.auth_token or not hmac.compare_digest(provided, self.auth_token):
+                        raise PermissionError("IPC_AUTH_FAILED")
+                method = str(req.get("method", ""))
+                params = req.get("params") or {}
+                with self._write_lock:
+                    result = self._dispatch(method, params)
+                resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
+            except ScopeForbiddenError as exc:
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 403, "message": str(exc)}}
+            except PermissionError as exc:
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 401, "message": str(exc)}}
+            except ConflictError as exc:
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 409, "message": str(exc)}}
+            except Exception as exc:
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": 500, "message": str(exc)}}
+            writer.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            writer.flush()
+
+    def _require_admin(self, params: dict[str, Any]) -> None:
+        """무중단 관리자 RPC 인증: ~/.membridge/admin.token과 상수시간 비교(파일 없으면 fail-closed)."""
+        token_path = self.daemon.paths.home / "admin.token"
+        expected = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
+        provided = str(params.get("admin_token", "") or "").strip()
+        if not expected or not provided or not hmac.compare_digest(provided, expected):
+            raise PermissionError("ADMIN_TOKEN_REQUIRED")
+
+    def _get_adapter(self, session_id: str) -> MemBridgeMCPAdapter:
+        adapter = self._sessions.get(session_id)
+        if adapter is None:
+            raise ValueError(f"Unbound session: {session_id}")
+        self._session_last_used[session_id] = time.monotonic()
+        return adapter
+
+    def _dispatch(self, method: str, params: dict[str, Any]) -> Any:
+        if method == "ping":
+            return {"status": "ok", "transport": self.transport}
+        if method == "verify":
+            return self.daemon.verify_vault()
+        if method == "flush_wal":
+            return self.daemon.flush_wal()
+        if method == "run_gc":
+            return self.daemon.run_gc_all_scopes()
+        if method in ("admin_pin", "admin_unpin", "admin_purge", "admin_approve"):
+            self._require_admin(params)
+            if method in ("admin_pin", "admin_unpin"):
+                return self.daemon.set_pinned(
+                    str(params["memory_id"]), method == "admin_pin"
+                )
+            if method == "admin_purge":
+                res = self.daemon.tx.purge_memory(str(params["memory_id"]))
+                sc = str(res.get("scope", ""))
+                if sc and sc != "unknown":
+                    res["rendered_profiles"] = self.daemon.refresh_profiles([sc])
+                return res
+            rev_id = str(params["revision_id"])
+            scope = str(params["scope"])
+            res = approve_pending_revision(
+                self.daemon.tx,
+                revision_id=rev_id,
+                allowed_scopes={"global/user", scope},
+            )
+            sc = str(res.get("scope") or scope)
+            if res.get("status") == "approved":
+                res["rendered_profiles"] = self.daemon.refresh_profiles([sc])
+            return res
+        if method == "bind_session":
+            project_id = str(params["project_id"])
+            agent_id = str(params.get("agent_id", "default"))
+            supports_turn_hooks = bool(params.get("supports_turn_hooks", False))
+            adapter = MemBridgeMCPAdapter(
+                self.daemon,
+                project_id=project_id,
+                agent_id=agent_id,
+                supports_turn_hooks=supports_turn_hooks,
+            )
+            # v0.9(R4): 상한 초과 시 가장 오래 사용되지 않은 세션부터 축출
+            if len(self._sessions) >= self._max_sessions:
+                excess = len(self._sessions) - self._max_sessions + 1
+                victims = sorted(self._session_last_used.items(), key=lambda kv: kv[1])[:excess]
+                for sid, _ in victims:
+                    self._sessions.pop(sid, None)
+                    self._session_last_used.pop(sid, None)
+            self._sessions[adapter.session.session_id] = adapter
+            self._session_last_used[adapter.session.session_id] = time.monotonic()
+            prof_path = render_core_profile(
+                self.daemon.paths,
+                self.daemon.state_conn,
+                project_id=project_id,
+                global_pinned_budget=self.daemon.config.profile.global_pinned_budget,
+                project_pinned_budget=self.daemon.config.profile.project_pinned_budget,
+                snapshot_budget=self.daemon.config.profile.snapshot_budget,
+                total_token_budget=self.daemon.config.profile.total_token_budget,
+            )
+            return {
+                "session_id": adapter.session.session_id,
+                "allowed_scopes": sorted(adapter.session.allowed_scopes),
+                "supports_turn_hooks": supports_turn_hooks,
+                "profile_path": str(prof_path),
+            }
+
+        session_id = str(params["session_id"])
+        adapter = self._get_adapter(session_id)
+
+        if method == "recall_index":
+            return adapter.tool_recall_index(
+                query=str(params["query"]),
+                kinds=params.get("kinds"),
+                limit=int(params.get("limit", 10)),
+            )
+        if method == "get_memory":
+            return adapter.tool_get_memory(ids=list(params["ids"]))
+        if method == "remember":
+            return adapter.tool_remember(
+                content=str(params["content"]),
+                event_time=params.get("event_time"),
+                valid_until=params.get("valid_until"),
+                force=bool(params.get("force", False)),
+                flush=bool(params.get("flush", False)),
+                edges=params.get("edges"),
+                scope=params.get("scope"),
+            )
+        if method == "revise_memory":
+            return adapter.tool_revise_memory(
+                request_id=str(params["request_id"]),
+                target_id=str(params["target_id"]),
+                new_summary=str(params["new_summary"]),
+                new_body=str(params["new_body"]),
+                reason=str(params["reason"]),
+                valid_until=params.get("valid_until"),
+                edges=params.get("edges"),
+            )
+        if method == "retire_memory":
+            return adapter.tool_retire_memory(
+                request_id=str(params["request_id"]),
+                target_id=str(params["target_id"]),
+                reason=str(params["reason"]),
+                target_status=str(params.get("target_status", "archived")),
+            )
+        if method == "list_pending":
+            return adapter.tool_list_pending(
+                tier=params.get("tier"),
+                limit=int(params.get("limit", 20)),
+            )
+        if method == "list_judge_queue":
+            return adapter.tool_list_judge_queue(limit=int(params.get("limit", 10)))
+        if method == "submit_judgments":
+            return adapter.tool_submit_judgments(items=params.get("items"))
+        if method == "search_archive":
+            return adapter.tool_search_archive(
+                query=str(params["query"]),
+                include_superseded=bool(params.get("include_superseded", True)),
+                limit=int(params.get("limit", 5)),
+            )
+        if method == "finalize_turn":
+            tainted = bool(params.get("tainted", False))
+            if tainted:
+                adapter.session.session_tainted = True
+            outcomes = finalize_turn_mutations(
+                self.daemon.tx,
+                session_id=session_id,
+                allowed_scopes=adapter.session.allowed_scopes,
+                session_tainted=adapter.session.session_tainted,
+                user_utterance=params.get("user_utterance"),
+                user_event_id=params.get("user_event_id"),
+            )
+            if outcomes:
+                self.daemon.refresh_profiles([adapter.session.project_scope])
+            return outcomes
+        raise ValueError(f"Unknown RPC method: {method}")
+
+
+class MemBridgeIPCClient:
+    """크로스플랫폼 JSON-RPC 클라이언트 (UDS 또는 127.0.0.1 TCP + 인증 토큰, 지수 백오프 재접속)."""
+
+    def __init__(
+        self,
+        socket_path: Optional[Path] = None,
+        *,
+        tcp_port: Optional[int] = None,
+        auth_token: Optional[str] = None,
+    ) -> None:
+        self.socket_path = socket_path
+        self.tcp_port = tcp_port
+        self.auth_token = auth_token
+        self._req_seq = 0
+
+    @classmethod
+    def from_run_dir(cls, run_dir: Path) -> "MemBridgeIPCClient":
+        sock_path = run_dir / "membridged.sock"
+        port_path = run_dir / "membridged.port"
+        token_path = run_dir / "membridged.token"
+        if _supports_unix_socket() and sock_path.exists():
+            return cls(socket_path=sock_path)
+        if port_path.exists():
+            port = int(port_path.read_text(encoding="utf-8").strip())
+            token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
+            return cls(tcp_port=port, auth_token=token)
+        return cls(socket_path=sock_path)
+
+    def _connect(self, timeout: float) -> socket.socket:
+        if self.tcp_port is not None:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(timeout)
+            sock.connect(("127.0.0.1", self.tcp_port))
+            return sock
+        if self.socket_path is not None and hasattr(socket, "AF_UNIX"):
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(timeout)
+            sock.connect(str(self.socket_path))
+            return sock
+        raise ConnectionError("No valid IPC endpoint configured")
+
+    def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0) -> Any:
+        deadline = time.monotonic() + timeout
+        delay = 0.05
+        last_err: Optional[Exception] = None
+
+        while time.monotonic() < deadline:
+            try:
+                sock = self._connect(timeout)
+                break
+            except OSError as exc:
+                last_err = exc
+                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+                delay = min(delay * 2, 0.4)
+        else:
+            raise ConnectionError(f"Could not connect to membridged: {last_err}")
+
+        self._req_seq += 1
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": self._req_seq,
+            "method": method,
+            "params": params or {},
+        }
+        if self.auth_token is not None:
+            payload["auth_token"] = self.auth_token
+        with sock:
+            sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            line = sock.makefile("r", encoding="utf-8").readline()
+        if not line:
+            raise ConnectionError("Empty response from membridged")
+        resp = json.loads(line)
+        if "error" in resp:
+            code = resp["error"].get("code")
+            msg = resp["error"].get("message", "RPC error")
+            if code == 401:
+                raise PermissionError(msg)
+            if code == 403:
+                raise ScopeForbiddenError(msg)
+            if code == 409:
+                raise ConflictError(msg)
+            raise RuntimeError(f"IPC error ({code}): {msg}")
+        return resp.get("result")

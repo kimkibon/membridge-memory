@@ -1,0 +1,463 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any, Optional
+
+from membridge.daemon.transactions import ScopeForbiddenError
+from membridge.retrieval.embeddings import EmbeddingProvider
+from membridge.security.pre_wal import escape_context_tags
+from membridge.storage.tokenizer import tokenize_ko_en
+from membridge.storage.vault import parse_vault_markdown, sha256_file
+
+RRF_K = 60
+
+# P1-2: remember() 충돌 오탐 방지용 범용 서술어/기능어 2-gram 및 불용어 목록
+_CONFLICT_STOP_TOKENS = frozenset(
+    {
+        "사용",
+        "용한",
+        "한다",
+        "합니",
+        "니다",
+        "이다",
+        "입니",
+        "있다",
+        "없다",
+        "설정",
+        "방식",
+        "경우",
+        "위해",
+        "대한",
+        "통해",
+        "기반",
+        "기본",
+        "적용",
+        "처리",
+        "지원",
+        "추가",
+        "변경",
+        "이용",
+        "관한",
+        "관련",
+        "에서",
+        "으로",
+        "하고",
+        "하는",
+        "되는",
+        "된다",
+        "습니",
+        "use",
+        "used",
+        "using",
+        "with",
+        "from",
+        "that",
+        "this",
+        "have",
+        "will",
+        "for",
+        "and",
+        "the",
+        "are",
+        "was",
+        "were",
+    }
+)
+
+
+def resolve_latest_active_id(state_conn: sqlite3.Connection, memory_id: str) -> Optional[str]:
+    """supersedes 체인을 따라 현재 active & ok 상태인 최신 원자 ID를 해석한다."""
+    visited: set[str] = set()
+    curr = memory_id
+    while curr and curr not in visited:
+        visited.add(curr)
+        row = state_conn.execute(
+            "SELECT id, status, integrity_status FROM memory_state WHERE id = ?",
+            (curr,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["status"] == "active" and row["integrity_status"] == "ok":
+            return str(row["id"])
+        nxt = state_conn.execute(
+            "SELECT source_id FROM memory_edges WHERE target_id = ? AND relation = 'supersedes' "
+            "ORDER BY rowid DESC LIMIT 1",
+            (curr,),
+        ).fetchone()
+        if nxt is None:
+            return None
+        curr = str(nxt["source_id"])
+    return None
+
+
+def _find_active_contradictions(
+    state_conn: sqlite3.Connection,
+    memory_id: str,
+    allowed_scopes: set[str],
+    max_items: int = 2,
+) -> list[dict[str, Any]]:
+    """해당 기억(및 과거 superseded 조상 포함)의 contradicts 엣지를 최신 active 원자로 해석해 최대 2개 반환."""
+    lineage: set[str] = {memory_id}
+    queue = [memory_id]
+    while queue:
+        cur_id = queue.pop()
+        prev_rows = state_conn.execute(
+            "SELECT target_id FROM memory_edges WHERE source_id = ? AND relation = 'supersedes'",
+            (cur_id,),
+        ).fetchall()
+        for pr in prev_rows:
+            tid = str(pr["target_id"])
+            if tid not in lineage:
+                lineage.add(tid)
+                queue.append(tid)
+
+    placeholders = ",".join("?" for _ in lineage)
+    edge_rows = state_conn.execute(
+        f"""
+        SELECT source_id, target_id, reason FROM memory_edges
+        WHERE relation = 'contradicts'
+          AND (source_id IN ({placeholders}) OR target_id IN ({placeholders}))
+        """,
+        (*lineage, *lineage),
+    ).fetchall()
+
+    results: list[dict[str, Any]] = []
+    seen: set[str] = {memory_id}
+    for er in edge_rows:
+        other = str(er["target_id"]) if str(er["source_id"]) in lineage else str(er["source_id"])
+        latest_other = resolve_latest_active_id(state_conn, other)
+        if not latest_other or latest_other in seen:
+            continue
+        meta = state_conn.execute(
+            "SELECT id, scope, summary FROM memory_state WHERE id = ?",
+            (latest_other,),
+        ).fetchone()
+        if meta is None or meta["scope"] not in allowed_scopes:
+            continue
+        seen.add(latest_other)
+        results.append(
+            {
+                "id": str(meta["id"]),
+                "summary": str(meta["summary"]),
+                "reason": er["reason"],
+            }
+        )
+        if len(results) >= max_items:
+            break
+    return results
+
+
+def recall_index(
+    state_conn: sqlite3.Connection,
+    index_conn: sqlite3.Connection,
+    *,
+    query: str,
+    allowed_scopes: set[str],
+    kinds: Optional[list[str]] = None,
+    limit: int = 10,
+    vec_loaded: bool = False,
+    query_embedding: Optional[bytes] = None,
+    embedding_provider: Optional[EmbeddingProvider] = None,
+) -> list[dict[str, Any]]:
+    """Ch.4 v0.3 사전 필터 하이브리드 검색 + 순수 RRF + contradicts 동반 반환(결과당 최대 2개)."""
+    if not allowed_scopes:
+        return []
+
+    scopes_list = sorted(allowed_scopes)
+    scope_ph = ",".join("?" for _ in scopes_list)
+
+    if vec_loaded and query_embedding is None and embedding_provider is not None:
+        query_embedding = embedding_provider.embed(query)
+
+    vec_ranks: dict[str, int] = {}
+    if vec_loaded and query_embedding is not None:
+        vec_candidates: list[tuple[float, str]] = []
+        for sc in scopes_list:
+            rows = index_conn.execute(
+                """
+                SELECT m.id, v.distance, m.kind, m.is_stale
+                FROM active_vec v
+                JOIN active_memories m ON m.doc_rowid = v.doc_rowid
+                WHERE v.embedding MATCH ? AND k = 30 AND v.scope = ?
+                """,
+                (query_embedding, sc),
+            ).fetchall()
+            for r in rows:
+                if int(r["is_stale"]) != 0:
+                    continue
+                if kinds and r["kind"] not in kinds:
+                    continue
+                vec_candidates.append((float(r["distance"]), str(r["id"])))
+        vec_candidates.sort(key=lambda x: x[0])
+        for rank, (_, mid) in enumerate(vec_candidates[:30], start=1):
+            if mid not in vec_ranks:
+                vec_ranks[mid] = rank
+
+    fts_ranks: dict[str, int] = {}
+    q_tokens = tokenize_ko_en(query)
+    if q_tokens:
+        params: list[Any] = [q_tokens, *scopes_list]
+        kind_clause = ""
+        if kinds:
+            kind_ph = ",".join("?" for _ in kinds)
+            kind_clause = f" AND m.kind IN ({kind_ph})"
+            params.extend(kinds)
+
+        fts_rows = index_conn.execute(
+            f"""
+            SELECT m.id
+            FROM active_fts f
+            JOIN active_memories m ON m.doc_rowid = f.rowid
+            WHERE active_fts MATCH ?
+              AND m.scope IN ({scope_ph})
+              AND m.is_stale = 0
+              {kind_clause}
+            ORDER BY bm25(active_fts)
+            LIMIT 30
+            """,
+            params,
+        ).fetchall()
+        for rank, r in enumerate(fts_rows, start=1):
+            fts_ranks[str(r["id"])] = rank
+
+    candidate_ids = set(vec_ranks.keys()) | set(fts_ranks.keys())
+    if not candidate_ids:
+        return []
+
+    cand_ph = ",".join("?" for _ in candidate_ids)
+    now_ts = int(time.time())
+    state_rows = state_conn.execute(
+        f"""
+        SELECT id, kind, scope, summary, pinned, importance, COALESCE(last_confirmed_at, 0) AS last_conf
+        FROM memory_state
+        WHERE id IN ({cand_ph}) AND status = 'active' AND integrity_status = 'ok'
+          AND (valid_until IS NULL OR valid_until >= ?)
+        """,
+        (*candidate_ids, now_ts),
+    ).fetchall()
+
+    scored: list[tuple[tuple[float, int, float, int], sqlite3.Row, float]] = []
+    for r in state_rows:
+        mid = str(r["id"])
+        rrf = 0.0
+        if mid in vec_ranks:
+            rrf += 1.0 / (RRF_K + vec_ranks[mid])
+        if mid in fts_ranks:
+            rrf += 1.0 / (RRF_K + fts_ranks[mid])
+        sort_key = (rrf, int(r["pinned"]), float(r["importance"]), int(r["last_conf"]))
+        scored.append((sort_key, r, rrf))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    output: list[dict[str, Any]] = []
+    for _, r, rrf in scored[:limit]:
+        mid = str(r["id"])
+        conflicts = _find_active_contradictions(state_conn, mid, allowed_scopes, max_items=2)
+        item: dict[str, Any] = {
+            "id": mid,
+            "kind": str(r["kind"]),
+            "scope": str(r["scope"]),
+            "summary": str(r["summary"]),
+            "score": round(rrf, 6),
+        }
+        if conflicts:
+            item["conflict_with"] = conflicts
+        output.append(item)
+    return output
+
+
+def get_memory(
+    state_conn: sqlite3.Connection,
+    vault_dir: Path,
+    *,
+    ids: list[str],
+    allowed_scopes: set[str],
+    index_conn: Optional[sqlite3.Connection] = None,
+    vec_loaded: bool = False,
+) -> list[dict[str, Any]]:
+    """2단계 본문 로드: 스코프 권한 검사 + 읽기 시점 해시 검증 + frontmatter 분리 + 접근 통계 갱신."""
+    now_ts = int(time.time())
+    results: list[dict[str, Any]] = []
+    for mid in ids:
+        row = state_conn.execute(
+            "SELECT * FROM memory_state WHERE id = ?",
+            (mid,),
+        ).fetchone()
+        if row is None:
+            continue
+        if row["scope"] not in allowed_scopes:
+            raise ScopeForbiddenError(f"FORBIDDEN_SCOPE: {mid} belongs to {row['scope']}")
+
+        file_path = vault_dir / str(row["source_path"])
+        integrity = str(row["integrity_status"])
+        if integrity == "ok":
+            if not file_path.exists():
+                integrity = "missing_file"
+            elif sha256_file(file_path) != str(row["verified_hash"]):
+                integrity = "hash_mismatch"
+
+            if integrity != "ok":
+                state_conn.execute(
+                    "UPDATE memory_state SET integrity_status = ?, updated_at = ? WHERE id = ?",
+                    (integrity, now_ts, mid),
+                )
+                if index_conn is not None:
+                    idx_row = index_conn.execute(
+                        "SELECT doc_rowid FROM active_memories WHERE id = ?", (mid,)
+                    ).fetchone()
+                    if idx_row is not None:
+                        if vec_loaded:
+                            index_conn.execute(
+                                "DELETE FROM active_vec WHERE doc_rowid = ?", (idx_row["doc_rowid"],)
+                            )
+                        index_conn.execute(
+                            "DELETE FROM active_memories WHERE doc_rowid = ?", (idx_row["doc_rowid"],)
+                        )
+                        index_conn.commit()
+
+        if integrity != "ok":
+            results.append(
+                {
+                    "id": mid,
+                    "scope": str(row["scope"]),
+                    "status": "INTEGRITY_BLOCKED",
+                    "integrity_status": integrity,
+                    "body": None,
+                }
+            )
+            continue
+
+        meta, clean_body = parse_vault_markdown(file_path)
+        taint_flags = json.loads(str(row["taint_flags_json"] or "[]"))
+        state_conn.execute(
+            "UPDATE memory_state SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
+            (now_ts, mid),
+        )
+        results.append(
+            {
+                "id": mid,
+                "scope": str(row["scope"]),
+                "kind": str(row["kind"]),
+                "status": str(row["status"]),
+                "trust_level": str(row["trust_level"]),
+                "taint_flags": taint_flags,
+                "integrity_status": "ok",
+                "summary": str(row["summary"]),
+                "metadata": meta,
+                "body": escape_context_tags(clean_body),
+            }
+        )
+    return results
+
+
+def search_archive(
+    index_conn: sqlite3.Connection,
+    *,
+    query: str,
+    allowed_scopes: set[str],
+    include_superseded: bool = True,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """보관/대체 이력 전용 텍스트 검색 (active 색인과 완전 격리, 한글 summary_tokens 2-gram 지원)."""
+    if not allowed_scopes:
+        return []
+    q_tokens = tokenize_ko_en(query)
+    if not q_tokens:
+        return []
+
+    scopes_list = sorted(allowed_scopes)
+    scope_ph = ",".join("?" for _ in scopes_list)
+    statuses = ("archived", "expired", "superseded") if include_superseded else ("archived", "expired")
+    status_ph = ",".join("?" for _ in statuses)
+
+    rows = index_conn.execute(
+        f"""
+        SELECT d.id, d.scope, d.status, d.summary, d.event_time
+        FROM archive_fts f
+        JOIN archive_docs d ON d.doc_rowid = f.rowid
+        WHERE archive_fts MATCH ?
+          AND d.scope IN ({scope_ph})
+          AND d.status IN ({status_ph})
+        ORDER BY bm25(archive_fts)
+        LIMIT ?
+        """,
+        (q_tokens, *scopes_list, *statuses, limit),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _extract_distinctive_tokens(text: str) -> list[str]:
+    # I8: 첫 줄만 보면 멀티라인 remember의 충돌을 놓치므로 전체 텍스트 토큰을 사용한다
+    raw_tokens = tokenize_ko_en(text).split()
+    return list(
+        dict.fromkeys(
+            t for t in raw_tokens if len(t) >= 2 and t not in _CONFLICT_STOP_TOKENS
+        )
+    )
+
+
+def find_conflict_candidates(
+    index_conn: sqlite3.Connection,
+    *,
+    content: str,
+    allowed_scopes: set[str],
+    limit: int = 3,
+) -> list[dict[str, Any]]:
+    """remember() 동기 충돌 감지: 범용 서술어("사용" 등) 불용어를 제거하고 핵심 주어/토큰 중첩률로 정밀 판정."""
+    if not allowed_scopes:
+        return []
+    unique_tokens = _extract_distinctive_tokens(content)[:20]
+    if not unique_tokens:
+        return []
+
+    q_set = set(unique_tokens)
+    or_query = " OR ".join(f'"{t}"' for t in unique_tokens)
+    scopes_list = sorted(allowed_scopes)
+    scope_ph = ",".join("?" for _ in scopes_list)
+
+    rows = index_conn.execute(
+        f"""
+        SELECT m.id, m.scope, m.summary, m.summary_tokens, bm25(active_fts) AS rank_score
+        FROM active_fts f
+        JOIN active_memories m ON m.doc_rowid = f.rowid
+        WHERE active_fts MATCH ?
+          AND m.scope IN ({scope_ph})
+          AND m.is_stale = 0
+        ORDER BY rank_score
+        LIMIT 15
+        """,
+        (or_query, *scopes_list),
+    ).fetchall()
+
+    matched: list[tuple[float, int, dict[str, Any]]] = []
+    for r in rows:
+        c_tokens = [
+            t
+            for t in str(r["summary_tokens"]).split()
+            if len(t) >= 2 and t not in _CONFLICT_STOP_TOKENS
+        ]
+        c_set = set(c_tokens)
+        if not c_set:
+            continue
+        shared = q_set & c_set
+        if not shared:
+            continue
+        min_len = min(len(q_set), len(c_set))
+        overlap_ratio = len(shared) / max(1, min_len)
+        is_conflict = (len(shared) >= 2 and overlap_ratio >= 0.34) or (
+            min_len <= 2 and len(shared) >= 1 and overlap_ratio >= 0.5
+        )
+        if is_conflict:
+            matched.append(
+                (
+                    overlap_ratio,
+                    len(shared),
+                    {"id": str(r["id"]), "scope": str(r["scope"]), "summary": str(r["summary"])},
+                )
+            )
+
+    matched.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [item for _, _, item in matched[:limit]]

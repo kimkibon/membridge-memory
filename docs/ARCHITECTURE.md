@@ -1,0 +1,60 @@
+# MemBridge Architecture
+
+MemBridge gives AI agents durable, local, project- and user-scoped memory without coupling to one agent runtime.
+It ships as two separate distributions sharing one vendored core:
+
+- `membridge-full` (reference implementation): `membridged` daemon, `membridge-mcp` stdio bridge, `membridge` admin CLI.
+- `membridge-lite` (draft): daemon-less CLI, to be redesigned after Full.
+
+## Storage split
+
+| Location | Role | Mutability |
+|---|---|---|
+| `~/.membridge/vault/` | Human-readable Markdown memory files + audit views (`CORE_PROFILE.md`, `_tombstones/`, `_edges.jsonl`, `_quarantine/`) | Written only by MemBridge; treated read-only for audits |
+| `~/.membridge/state.db` | Runtime state: memory rows, scopes, edges, tombstones, pending revisions, WAL offsets, judge queue, ids, hashes | SQLite (WAL mode, synchronous=FULL, secure_delete=ON) |
+| `~/.membridge/index.db` | Search index: FTS5 tokens, archive docs, optional sqlite-vec vectors + embedding fingerprint | Rebuildable from Vault/state |
+| `~/.membridge/wal/stm_queue.jsonl` | Append-only staging queue for `remember` and judge input | Consumed by daemon with byte offsets |
+| `~/.membridge/state_events.jsonl` | Append-only state event log with per-line SHA-256 | Rotated at 1000 lines or rebuild |
+| `~/.membridge/state_snapshot.json` | Schema 2 snapshot + SHA-256 checksum | Rewritten on boot/purge/rotation |
+
+## Write path
+
+1. Agent calls an MCP tool → `membridge-mcp` connects to `membridged` over UDS (Unix) or loopback TCP + token (Windows/fallback), binds a session with `{global/user, project/<id>, agent/<id>}` scopes.
+2. Mutations pass Pre-WAL secret masking and scope/taint checks, then land in the WAL or staged mutation queue.
+3. The daemon is the single writer: `membridged` acquires `run/membridged.lock` before any recovery, WAL flush, GC or snapshot write (`--once` too). IPC admin calls share the same lock.
+4. WAL consolidation runs a **Judge** (heuristic / host-delegated / OpenAI-compatible) producing `ADD`/`NOOP`/`DEFER` candidates, then commits or queues for approval:
+   - non-hook sessions and low-confidence, pinned, or tainted mutations become `hard_hitl` / `batch_digest` pending revisions;
+   - only the user can approve them via CLI with `admin.token`.
+5. Commits write Vault Markdown atomically, update `state.db`, append a checksummed state event, update `index.db` (FTS + optional embedding), and refresh `CORE_PROFILE.md` when pinned state changes.
+
+## Recovery & integrity
+
+- `rebuild-state` replays in this order: Vault scan → `state_snapshot.json` (strict schema 2 checksum) → tombstone sidecars (`retired_at >= updated_at`) → edge ledger → current events → archived events (chronological fallback when the snapshot is missing or corrupt).
+- Event lines and snapshots are checksummed; schema-1 snapshots and checksum-less current event lines (when a snapshot exists) are rejected and trigger archive fallback.
+- Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, and pending items.
+- `profile_changes` is capped to the latest 1000 rows; boot/purge refresh the snapshot without creating archives (rotation happens only at the 1000-line threshold or rebuild).
+
+## Search & retrieval
+
+- Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available.
+- Scope pre-filtering happens in SQL; `recall_index` returns summaries + conflict warnings, `get_memory` loads bodies and verifies content hashes at read time.
+- Embedding providers: `none`, `ollama`, `openai`, `gemini` (stdlib HTTP). `index_meta` stores the embedding fingerprint; mismatches surface `reindex_required` and `membridge reindex` rebuilds the index blue-green, aborting without replacing on embedding failure.
+
+## Judge modes
+
+- `heuristic`: deterministic first-line summary; zero external calls.
+- `host`: daemon queues raw WAL records in `judge_queue`; the connected agent (whose own model does the reasoning) calls `list_judge_queue` and `submit_judgments`. No API keys stored by MemBridge.
+- `openai_compatible`: calls `{base_url}/chat/completions`, records daily token usage in `daemon_meta`, retries, times out, validates/clamps output, and falls back to heuristic on any failure. Input is re-masked before sending.
+
+## Security model
+
+- Pre-WAL masking covers known token patterns and high-entropy strings; short plaintext secrets are not detected.
+- Loading untrusted/tainted memories taints the session; subsequent hookless revisions/retirements require `hard_hitl` approval. Edges are validated at ingress and again at commit time (`{base_scope, global/user}`).
+- `admin.token` / `membridged.token` guard out-of-band operations against accidents and casual bypass; they are readable by the same OS user, so OS account isolation is the real boundary.
+- `list_pending`, judge queue listing/submission, flush result arrays, and profile change notifications are scoped to the bound session.
+
+## Distribution & CI
+
+- `core/membridge` is the single source; `scripts/sync_core.py` vendors it into both packages and `.vendored_core_manifest.json` tracks hashes and orphans (`--check` fails on drift).
+- GitHub Actions runs vendoring check, compile, Full tests (87 tests) and Lite tests on Linux/Windows/macOS across supported Python versions, then builds both wheels, smoke-installs them in isolated environments, and attaches artifacts to GitHub Releases on version tags.
+- The two distributions share the top-level `membridge` import namespace and must not be installed into the same environment.

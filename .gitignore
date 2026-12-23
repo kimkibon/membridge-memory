@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# MemBridge runtime data (never commit local memories or secrets)
+.membridge/
+vault/
+wal/
+run/
+admin.token
+membridged.token
+*.db
+*.db-wal
+*.db-shm
+state_events*.jsonl
+state_snapshot.json
+.env
+*.pem
