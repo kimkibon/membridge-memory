@@ -189,6 +189,14 @@ class TransactionManager:
             "kind": draft.kind,
             "type": draft.atom_type,
             "scope": draft.scope,
+            # P1-2: 거버넌스 메타를 Vault에 중복 기록한다(작성 시점 스냅샷).
+            # state.db/스냅샷/이벤트가 모두 사라져도 rebuild-state가 trust/importance/taint를 복원할 수 있게 한다.
+            # (pinned/status는 커밋 이후 바뀌므로 state_events·스냅샷·tombstone 사이드카가 계속 원천이다.)
+            "status": "active",
+            "trust_level": draft.trust_level,
+            "importance": float(draft.importance),
+            "pinned": 0,
+            "taint_flags": list(draft.taint_flags),
             "created_at": iso_created,
             "event_time": iso_event,
             "valid_from": (

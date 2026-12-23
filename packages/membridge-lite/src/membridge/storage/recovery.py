@@ -99,6 +99,26 @@ def rebuild_state_from_vault_and_events(
             supersedes = meta.get("supersedes") or []
             moc_refs = meta.get("moc_refs") or []
             edges = meta.get("edges") or []
+            # P1-2: frontmatter의 거버넌스 메타(있으면)를 기본값 대신 사용한다. 구버전 Vault 파일은 기본값 유지.
+            fm_status = str(meta.get("status") or "active")
+            if fm_status not in ("active", "superseded", "expired", "archived", "draft", "needs_review"):
+                fm_status = "active"
+            fm_trust = str(meta.get("trust_level") or "user_direct")
+            if fm_trust not in (
+                "user_direct",
+                "user_requested_revision",
+                "agent_generated",
+                "external_untrusted",
+            ):
+                fm_trust = "user_direct"
+            try:
+                fm_importance = max(0.0, min(1.0, float(meta.get("importance", 0.5))))
+            except (TypeError, ValueError):
+                fm_importance = 0.5
+            fm_pinned = 1 if meta.get("pinned") else 0
+            fm_taint = meta.get("taint_flags") or []
+            if not isinstance(fm_taint, list):
+                fm_taint = []
             rel_path = md_file.relative_to(paths.vault_dir).as_posix()
             c_hash = sha256_file(md_file)
 
@@ -109,7 +129,7 @@ def rebuild_state_from_vault_and_events(
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
                     verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, 'user_direct', '[]', 0, 0.5, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
                 """,
                 (
                     mid,
@@ -119,6 +139,11 @@ def rebuild_state_from_vault_and_events(
                     atom_type,
                     scope,
                     summary,
+                    fm_status,
+                    fm_trust,
+                    json.dumps(fm_taint, ensure_ascii=False),
+                    fm_pinned,
+                    fm_importance,
                     created_at,
                     event_time,
                     valid_from,

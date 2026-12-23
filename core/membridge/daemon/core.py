@@ -16,7 +16,7 @@ from membridge.daemon.profile_renderer import render_affected_profiles, render_c
 from membridge.daemon.transactions import EmbeddingReindexError, TransactionManager
 from membridge.retrieval.embeddings import EmbeddingProvider, create_embedding_provider
 from membridge.security.gate import enqueue_pending_revision, expire_stale_pending
-from membridge.storage.index_db import connect_index_db, upsert_active_memory
+from membridge.storage.index_db import connect_index_db, move_to_archive_index, upsert_active_memory
 from membridge.storage.snapshot import compact_events, verify_snapshot
 from membridge.storage.state_db import append_state_event, connect_state_db
 from membridge.storage.vault import init_vault, parse_vault_markdown, sha256_file
@@ -231,6 +231,8 @@ class MemBridgeDaemon:
             "verify": {},
             "index_upserted": 0,
             "index_removed": 0,
+            "archive_index_upserted": 0,
+            "archive_index_removed": 0,
             "expired_pending": 0,
         }
 
@@ -324,6 +326,48 @@ class MemBridgeDaemon:
                     embedding=emb,
                 )
                 report["index_upserted"] += 1
+
+        # P2: 아카이브 색인도 부팅 시 대사한다(상태 커밋 후 색인 이동 전 크래시로 누락된 archive_docs 복구).
+        archive_state = {
+            str(r["id"]): r
+            for r in self.state_conn.execute(
+                "SELECT id, scope, status, summary, source_path, event_time FROM memory_state "
+                "WHERE status IN ('superseded', 'expired', 'archived')"
+            ).fetchall()
+        }
+        archived_indexed = {
+            str(r["id"])
+            for r in self.tx.index_conn.execute("SELECT id FROM archive_docs").fetchall()
+        }
+        archive_removed = 0
+        for aid in sorted(archived_indexed):
+            if aid not in archive_state:
+                self.tx.index_conn.execute("DELETE FROM archive_docs WHERE id = ?", (aid,))
+                archive_removed += 1
+        if archive_removed:
+            self.tx.index_conn.commit()
+        archive_upserted = 0
+        for aid in sorted(archive_state):
+            if aid in archived_indexed:
+                continue
+            row = archive_state[aid]
+            p = self.paths.vault_dir / str(row["source_path"])
+            body = ""
+            if p.exists():
+                _, body = parse_vault_markdown(p)
+            move_to_archive_index(
+                self.tx.index_conn,
+                memory_id=aid,
+                scope=str(row["scope"]),
+                status=str(row["status"]),
+                summary=str(row["summary"]),
+                body_text=body,
+                event_time=int(row["event_time"]),
+                vec_loaded=self.tx.vec_loaded,
+            )
+            archive_upserted += 1
+        report["archive_index_upserted"] = archive_upserted
+        report["archive_index_removed"] = archive_removed
 
         report["expired_pending"] = expire_stale_pending(self.state_conn)
         # v0.9: 부팅 시 스냅샷은 갱신하되 이벤트 아카이브는 만들지 않는다(로테이션은 1000줄 임계/rebuild에서만)
