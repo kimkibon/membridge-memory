@@ -31,6 +31,7 @@ class EvalCase:
     scope: Optional[str] = None
     kinds: Optional[list[str]] = None
     include_superseded: bool = True
+    include_untrusted: bool = False
 
     @classmethod
     def from_dict(cls, raw: Any, index: int = 0) -> "EvalCase":
@@ -69,6 +70,7 @@ class EvalCase:
             scope=scope.strip() if isinstance(scope, str) else None,
             kinds=list(kinds) if kinds else None,
             include_superseded=bool(raw.get("include_superseded", True)),
+            include_untrusted=bool(raw.get("include_untrusted", False)),
         )
 
 
@@ -106,6 +108,115 @@ def load_eval_dataset(path: Path) -> list[EvalCase]:
     if not isinstance(raw_cases, list) or not raw_cases:
         raise ValueError("dataset must contain at least one case")
     return [EvalCase.from_dict(item, i) for i, item in enumerate(raw_cases)]
+
+
+def load_eval_suite(path: Path) -> tuple[list[EvalCase], Optional[dict[str, Any]]]:
+    """Load a dataset file. If it embeds a `memories` corpus (with `queries`), return it for
+    ephemeral seeding; otherwise behave like `load_eval_dataset` (corpus=None)."""
+    raw = json.loads(path.read_text(encoding="utf-8-sig").strip())
+    if isinstance(raw, dict) and isinstance(raw.get("memories"), list) and raw["memories"]:
+        raw_cases = raw.get("queries") or raw.get("cases") or raw.get("items")
+        if not isinstance(raw_cases, list) or not raw_cases:
+            raise ValueError("corpus dataset must contain a non-empty 'queries'/'cases' list")
+        cases = [EvalCase.from_dict(item, i) for i, item in enumerate(raw_cases)]
+        memories = raw["memories"]
+        if not all(isinstance(m, dict) and str(m.get("summary") or "").strip() for m in memories):
+            raise ValueError("every corpus memory must be an object with non-empty 'summary'")
+        corpus = {
+            "name": str(raw.get("name") or path.stem),
+            "default_scope": str(raw.get("scope") or "project/eval"),
+            "memories": memories,
+        }
+        return cases, corpus
+    return load_eval_dataset(path), None
+
+
+def run_corpus_eval(
+    memories: Sequence[dict[str, Any]],
+    cases: Iterable[EvalCase | dict[str, Any]],
+    *,
+    config: Any = None,
+    sources: Sequence[str] = ("active",),
+    limit: int = 10,
+    verbose: bool = False,
+    include_untrusted: bool = False,
+) -> dict[str, Any]:
+    """Seed an ephemeral isolated home with a corpus and evaluate retrieval (stdlib + package only).
+
+    Fixture `id` values in `expected_ids` are mapped to the generated memory IDs. The current
+    embedding provider from `config` (typically the caller home's config.yaml) is used, so the
+    same dataset can be compared before/after switching FTS-only vs hybrid embeddings.
+    """
+    import tempfile
+
+    from membridge.config import MemBridgePaths
+    from membridge.daemon.core import MemBridgeDaemon
+    from membridge.models import MemoryDraft
+
+    with tempfile.TemporaryDirectory(prefix="membridge-eval-") as tmp:
+        paths = MemBridgePaths(Path(tmp))
+        daemon = MemBridgeDaemon(paths, config=config) if config is not None else MemBridgeDaemon(paths)
+        try:
+            id_map: dict[str, str] = {}
+            default_scope = "project/eval"
+            for i, m in enumerate(memories):
+                fixture_id = str(m.get("id") or f"m{i + 1:03d}")
+                scope = str(m.get("scope") or default_scope)
+                summary = str(m.get("summary") or "").strip()
+                body = str(m.get("body") or summary)
+                kind = str(m.get("kind") or "atom")
+                decision = m.get("decision")
+                draft = MemoryDraft(
+                    scope=scope,
+                    summary=summary,
+                    body=body,
+                    kind=kind,  # type: ignore[arg-type]
+                    atom_type="semantic" if kind == "atom" else None,
+                    trust_level=str(m.get("trust_level") or "user_direct"),  # type: ignore[arg-type]
+                    importance=float(m.get("importance", 0.5)),
+                    taint_flags=list(m.get("taint_flags") or []),
+                    decision=decision if isinstance(decision, dict) else None,
+                )
+                res = daemon.tx.commit_add(
+                    draft,
+                    idempotency_key=f"evalset:{fixture_id}",
+                    source_channel="cli",
+                )
+                id_map[fixture_id] = res.memory_id
+            norm_cases: list[EvalCase] = []
+            for i, c in enumerate(cases):
+                case = c if isinstance(c, EvalCase) else EvalCase.from_dict(c, i)
+                norm_cases.append(
+                    EvalCase(
+                        query=case.query,
+                        expected_ids=[id_map.get(x, x) for x in case.expected_ids],
+                        expected_keywords=case.expected_keywords,
+                        scope=case.scope,
+                        kinds=case.kinds,
+                        include_superseded=case.include_superseded,
+                        include_untrusted=case.include_untrusted,
+                    )
+                )
+            result = evaluate_dataset(
+                daemon.state_conn,
+                daemon.tx.index_conn,
+                paths.vault_dir,
+                cases=norm_cases,
+                sources=sources,
+                limit=limit,
+                vec_loaded=daemon.tx.vec_loaded,
+                embedding_provider=daemon.embedding_provider,
+                verbose=verbose,
+                include_untrusted=include_untrusted,
+            )
+            result["corpus"] = {
+                "memories": len(memories),
+                "seeded_ids": len(id_map),
+            }
+            result["embedding"] = daemon.embedding_status()
+            return result
+        finally:
+            daemon.close()
 
 
 def _state_text_for_id(state_conn: Any, vault_dir: Path, memory_id: str) -> str:
@@ -178,6 +289,7 @@ def evaluate_dataset(
     vec_loaded: bool = False,
     embedding_provider: Any = None,
     verbose: bool = False,
+    include_untrusted: bool = False,
 ) -> dict[str, Any]:
     """Evaluate a dataset against recall_index (active) and/or search_archive."""
     norm_cases = [
@@ -203,6 +315,7 @@ def evaluate_dataset(
 
     for case in norm_cases:
         allowed = {case.scope} if case.scope else set(all_scopes)
+        case_include_untrusted = bool(include_untrusted or case.include_untrusted)
         for source in sources:
             if source == "active":
                 results = recall_index(
@@ -214,6 +327,7 @@ def evaluate_dataset(
                     limit=k_limit,
                     vec_loaded=vec_loaded,
                     embedding_provider=embedding_provider,
+                    include_untrusted=case_include_untrusted,
                 )
 
                 def _text_for(item: dict[str, Any], _allowed: set[str] = allowed) -> str:
@@ -231,6 +345,8 @@ def evaluate_dataset(
                     allowed_scopes=allowed,
                     include_superseded=case.include_superseded,
                     limit=k_limit,
+                    state_conn=state_conn,
+                    include_untrusted=case_include_untrusted,
                 )
 
                 def _text_for(item: dict[str, Any]) -> str:

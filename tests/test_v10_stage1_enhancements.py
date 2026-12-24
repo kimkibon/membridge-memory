@@ -299,8 +299,18 @@ class TestEvalCLI(unittest.TestCase):
         srv = MemBridgeIPCServer(self.daemon, transport="tcp")
         srv.start(background=True)
         self.servers.append(srv)
-        code, out = self._run_cli(
+        # 데몬 IPC eval_dataset은 admin_token 검증을 거친다
+        (self.paths.home / "admin.token").write_text("eval-admin-token", encoding="utf-8")
+        code_no_token, out_no_token = self._run_cli(
             ["--home", str(self.paths.home), "eval", str(self.dataset), "--source", "active"]
+        )
+        self.assertEqual(code_no_token, 2)
+        self.assertEqual(out_no_token["error"], "ADMIN_TOKEN_REQUIRED")
+        code, out = self._run_cli(
+            [
+                "--home", str(self.paths.home), "eval", str(self.dataset),
+                "--source", "active", "--approve-token", "eval-admin-token",
+            ]
         )
         self.assertEqual(code, 0)
         self.assertEqual(out["sources"]["active"]["hit_at_1"], 1.0)

@@ -84,6 +84,8 @@ def render_core_profile(
         """
         SELECT id, summary FROM memory_state
         WHERE scope = 'global/user' AND status = 'active' AND integrity_status = 'ok' AND pinned = 1
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY importance DESC, updated_at DESC
         """
     ).fetchall()
@@ -94,6 +96,8 @@ def render_core_profile(
         """
         SELECT id, summary FROM memory_state
         WHERE scope = ? AND status = 'active' AND integrity_status = 'ok' AND pinned = 1
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY importance DESC, updated_at DESC
         """,
         (project_scope,),
@@ -106,6 +110,8 @@ def render_core_profile(
         SELECT id, summary, is_stale FROM memory_state
         WHERE kind = 'synthesis' AND scope IN (?, 'global/user')
           AND status = 'active' AND integrity_status = 'ok'
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY is_stale ASC, importance DESC, updated_at DESC
         LIMIT 5
         """,
@@ -122,6 +128,8 @@ def render_core_profile(
         """
         SELECT id, kind, summary FROM memory_state
         WHERE scope = ? AND status = 'active' AND integrity_status = 'ok' AND pinned = 0
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY CASE WHEN kind = 'moc' THEN 0 ELSE 1 END, importance DESC, updated_at DESC
         LIMIT 10
         """,

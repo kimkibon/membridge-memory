@@ -14,7 +14,7 @@ from membridge.daemon.profile_renderer import render_core_profile
 from membridge.daemon.core import MemBridgeDaemon
 from membridge.daemon.transactions import ConflictError, ScopeForbiddenError
 from membridge.mcp.adapter import MemBridgeMCPAdapter
-from membridge.security.gate import approve_pending_revision, finalize_turn_mutations
+from membridge.security.gate import approve_pending_revision, reject_pending_revision, finalize_turn_mutations
 
 from membridge.daemon.lockfile import DaemonLockError, ExclusiveFileLock
 
@@ -244,13 +244,32 @@ class MemBridgeIPCServer:
             if bool(params.get("retry_deferred", False)):
                 return self.daemon.retry_deferred(limit=int(params.get("limit", 50)))
             return self.daemon.flush_wal()
+        if method == "ingest":
+            from membridge.ingest import IngestItem, ingest_item
+
+            item = IngestItem.from_params(params)
+            res = ingest_item(self.daemon, item)
+            if res.get("status") == "ingested" and res.get("scope"):
+                res["rendered_profiles"] = self.daemon.refresh_profiles([str(res["scope"])])
+            return res
         if method == "run_gc":
             return self.daemon.run_gc_all_scopes()
+        if method == "status":
+            return {
+                **self.daemon.status(),
+                "daemon": {
+                    "running": True,
+                    "transport": self.transport,
+                    "tcp_port": self.tcp_port,
+                    "socket_path": str(self.socket_path) if self.transport == "unix" else None,
+                },
+            }
         if method in (
             "admin_pin",
             "admin_unpin",
             "admin_purge",
             "admin_approve",
+            "admin_reject",
             "admin_synthesize",
         ):
             self._require_admin(params)
@@ -270,6 +289,16 @@ class MemBridgeIPCServer:
                 if sc and sc != "unknown":
                     res["rendered_profiles"] = self.daemon.refresh_profiles([sc])
                 return res
+            if method == "admin_reject":
+                rev_id = str(params["revision_id"])
+                scope_param = params.get("scope")
+                allowed = {"global/user", str(scope_param)} if scope_param else None
+                return reject_pending_revision(
+                    self.daemon.tx,
+                    revision_id=rev_id,
+                    allowed_scopes=allowed,
+                    reason=str(params.get("reason", "rejected by operator")),
+                )
             rev_id = str(params["revision_id"])
             scope = str(params["scope"])
             res = approve_pending_revision(
@@ -323,6 +352,8 @@ class MemBridgeIPCServer:
             }
 
         if method == "eval_dataset":
+            # 전체 스코프(스코프 생략 시 홈 전체) 평가는 데몬 IPC에서 admin_token 검증을 거친다.
+            self._require_admin(params)
             from membridge.evaluation import evaluate_dataset
 
             return evaluate_dataset(
@@ -335,6 +366,7 @@ class MemBridgeIPCServer:
                 vec_loaded=self.daemon.tx.vec_loaded,
                 embedding_provider=self.daemon.embedding_provider,
                 verbose=bool(params.get("verbose", False)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
             )
 
         session_id = str(params["session_id"])
@@ -345,6 +377,7 @@ class MemBridgeIPCServer:
                 query=str(params["query"]),
                 kinds=params.get("kinds"),
                 limit=int(params.get("limit", 10)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
             )
         if method == "get_memory":
             return adapter.tool_get_memory(ids=list(params["ids"]))
@@ -395,6 +428,7 @@ class MemBridgeIPCServer:
                 query=str(params["query"]),
                 include_superseded=bool(params.get("include_superseded", True)),
                 limit=int(params.get("limit", 5)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
             )
         if method == "finalize_turn":
             tainted = bool(params.get("tainted", False))

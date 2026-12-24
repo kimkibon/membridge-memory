@@ -93,6 +93,12 @@ class JudgeConfig:
 
 
 @dataclass
+class TaintConfig:
+    # 메모리 컨텍스트 잔존 위험 때문에 기본 비활성(0). 표준 경로는 새 대화의 reset_session.
+    idle_ttl_seconds: float = 0.0
+
+
+@dataclass
 class IPCConfig:
     transport: str = "auto"  # auto | unix | tcp
 
@@ -105,6 +111,7 @@ class MemBridgeConfig:
     profile: ProfileConfig = field(default_factory=ProfileConfig)
     gc: GCConfig = field(default_factory=GCConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
+    taint: TaintConfig = field(default_factory=TaintConfig)
     auto_commit_on_session_end: bool = False
 
 
@@ -213,6 +220,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
     prof_d = data.get("profile") or {}
     gc_d = data.get("gc") or {}
     judge_d = data.get("judge") or {}
+    taint_d = data.get("taint") or {}
     git_d = data.get("git") or {}
 
     return MemBridgeConfig(
@@ -254,6 +262,9 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
                 str(judge_d.get("provider", "openai_compatible")).strip().lower()
                 or "openai_compatible",
             ),
+        ),
+        taint=TaintConfig(
+            idle_ttl_seconds=float(taint_d.get("idle_ttl_seconds", 0.0)),
         ),
         auto_commit_on_session_end=bool(git_d.get("auto_commit_on_session_end", False)),
     )

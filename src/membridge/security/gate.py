@@ -664,3 +664,65 @@ def approve_pending_revision(
         (now_ts, revision_id),
     )
     return outcome
+
+
+def reject_pending_revision(
+    tx: TransactionManager,
+    *,
+    revision_id: str,
+    allowed_scopes: Optional[set[str]] = None,
+    reason: Optional[str] = None,
+) -> dict[str, Any]:
+    """승인 대기 리비전을 거절(rejected) 처리하고 후보 payload를 0바이트 수준으로 비운다."""
+    row = tx.state_conn.execute(
+        "SELECT revision_id, action, target_id, status, candidate_payload_json, reason "
+        "FROM pending_revisions WHERE revision_id = ?",
+        (revision_id,),
+    ).fetchone()
+    if row is None:
+        return {"status": "not_found", "revision_id": revision_id}
+    if str(row["status"]) != "pending":
+        return {
+            "status": "already_resolved",
+            "revision_id": revision_id,
+            "current_status": str(row["status"]),
+        }
+    scope: Optional[str] = None
+    target_id = row["target_id"]
+    if target_id:
+        trow = tx.state_conn.execute(
+            "SELECT scope FROM memory_state WHERE id = ?", (target_id,)
+        ).fetchone()
+        if trow is not None:
+            scope = str(trow["scope"])
+    if scope is None:
+        try:
+            payload = json.loads(str(row["candidate_payload_json"] or "{}"))
+            scope = str(payload.get("scope") or "") or None
+        except Exception:
+            scope = None
+    if allowed_scopes is not None and scope is not None and scope not in allowed_scopes:
+        raise PermissionError(f"FORBIDDEN_SCOPE: {scope}")
+    now_ts = int(time.time())
+    tx.state_conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = tx.state_conn.execute(
+            "UPDATE pending_revisions SET status = 'rejected', resolved_at = ?, candidate_payload_json = '{}' "
+            "WHERE revision_id = ? AND status = 'pending'",
+            (now_ts, revision_id),
+        )
+        if cur.rowcount != 1:
+            tx.state_conn.execute("ROLLBACK")
+            return {"status": "already_resolved", "revision_id": revision_id}
+        tx.state_conn.execute("COMMIT")
+    except Exception:
+        tx.state_conn.execute("ROLLBACK")
+        raise
+    out = {
+        "status": "rejected",
+        "revision_id": revision_id,
+        "action": str(row["action"]),
+        "scope": scope,
+        "reason": reason or "rejected by operator",
+    }
+    return out

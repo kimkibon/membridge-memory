@@ -220,6 +220,17 @@ CREATE TABLE IF NOT EXISTS deferred_judge (
     updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_deferred_updated ON deferred_judge(updated_at);
+
+-- v0.13: ingest 커넥터/CLI 중복 방지 매핑 (source + source_ref -> memory_id)
+CREATE TABLE IF NOT EXISTS ingest_sources (
+    source TEXT NOT NULL,
+    source_ref TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    author TEXT NOT NULL,
+    ingested_at INTEGER NOT NULL,
+    PRIMARY KEY (source, source_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_ingest_sources_memory ON ingest_sources(memory_id);
 """
 )
 

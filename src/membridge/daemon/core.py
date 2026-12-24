@@ -716,6 +716,68 @@ class MemBridgeDaemon:
         ]
         return [self.run_gc_for_scope(sc, now_ts=now_ts) for sc in scopes]
 
+    def status(self) -> dict[str, Any]:
+        """운영 현황: 건수, 설정 provider, 최근 스냅샷·무결성 상태(읽기 전용)."""
+        counts = {
+            str(r["status"]): int(r["c"]) for r in self.state_conn.execute(
+                "SELECT status, COUNT(*) AS c FROM memory_state GROUP BY status"
+            ).fetchall()
+        }
+        archived_total = sum(counts.get(k, 0) for k in ("archived", "expired", "superseded"))
+        pending_row = self.state_conn.execute(
+            "SELECT COUNT(*) AS c FROM pending_revisions WHERE status = 'pending'"
+        ).fetchone()
+        bad_integrity = int(
+            self.state_conn.execute(
+                "SELECT COUNT(*) AS c FROM memory_state WHERE integrity_status != 'ok'"
+            ).fetchone()["c"]
+        )
+        snap = verify_snapshot(self.paths)
+        snap_path = self.paths.home / "state_snapshot.json"
+        try:
+            snap_stat = snap_path.stat()
+            snap_meta = {
+                "path": str(snap_path),
+                "modified_at": int(snap_stat.st_mtime),
+                "size_bytes": int(snap_stat.st_size),
+            }
+        except OSError:
+            snap_meta = {"path": str(snap_path), "modified_at": None, "size_bytes": None}
+        return {
+            "home": str(self.paths.home),
+            "counts": {
+                "active": int(counts.get("active", 0)),
+                "archived": int(archived_total),
+                "pending": int(pending_row["c"]),
+                "total": int(sum(counts.values())),
+                "by_status": counts,
+            },
+            "embedding": self.embedding_status(),
+            "judge": {
+                "mode": str(getattr(self.config.judge, "mode", "heuristic")),
+                "provider": str(getattr(self.config.judge, "provider", "openai_compatible")),
+                "pending": int(self.judge_queue_count()),
+                "deferred": int(self.deferred_judge_count()),
+            },
+            "taint": {
+                "idle_ttl_seconds": float(getattr(getattr(self.config, "taint", None), "idle_ttl_seconds", 0.0)),
+            },
+            "snapshot": {**snap, "recent": snap_meta},
+            "integrity": {
+                "ok": bad_integrity == 0,
+                "issues": bad_integrity,
+            },
+            "profile_version": int(
+                (
+                    self.state_conn.execute(
+                        "SELECT value FROM daemon_meta WHERE key = 'profile_version'"
+                    ).fetchone()
+                    or {"value": 0}
+                )["value"]
+                or 0
+            ),
+        }
+
     def set_pinned(self, memory_id: str, pinned: bool) -> dict[str, Any]:
         """분리 승인 채널 전용 pin/unpin (profile_version 갱신 + 이벤트 로그 + CORE_PROFILE 자동 갱신)."""
         now_ts = int(time.time())

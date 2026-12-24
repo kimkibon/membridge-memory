@@ -28,7 +28,7 @@ MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기�
 - **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`). 질의는 불용어 제거 후 FTS5 OR 질의로 완화해 질문형 문장도 회수되며, `scripts/eval_retrieval.py`로 recall@k를 측정합니다(CI 게이트).
 - **결정 기억(`kind="decision"`)**: 상황·선택·버린 대안·근거·재검토 조건을 1급 `decision` kind로 저장합니다(state schema v5 `decision_json` + vault frontmatter, 구버전 DB 자동 마이그레이션). 구조화 필드가 검색 인덱스에 포함되어 "왜 이렇게 정했지 / 무엇을 버렸지" 질의가 선택·대안·재검토 조건을 함께 회수하고, `recall_index(kinds=["decision"])`로 필터링합니다. `scripts/eval_decisions.py`(결정 10 + 원자 4, 질의 16)로 recall과 필드 회수율을 CI 게이트합니다.
 - **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB(`judge.wal_rotate_bytes`)에서 회전합니다. 부팅 reconcile이 active·archive 색인을 모두 대사합니다.
-- **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다.
+- **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다. `recall_index`·`search_archive`·`remember` 충돌 감지·`CORE_PROFILE.md`는 기본적으로 `external_untrusted`/tainted 기억을 제외하며, 사용자가 외부 출처 확인을 명시적으로 요청한 경우에만 `include_untrusted=True`로 열람합니다(열람 시 세션 오염 전파).
 - **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(OpenAI 호환 API, `provider: openai_compatible|ollama|openai|gemini`, 관련 기억 top-5 컨텍스트 동봉, 일일 토큰 예산·타임아웃·지수 백오프 재시도). **실패 정책(DEFER)**: 예산 초과·호출 실패·깨진 출력은 저품질 `heuristic` 요약을 커밋하지 않고 원문을 `deferred_judge` 대기열에 보존하며(state schema v6, WAL 회전과 무관), `membridge flush-wal --retry-deferred [--limit N]`로 재판정합니다. `meta.judge_deferred_count`로 노출됩니다.
 - **판단 기준 합성 (`kind="synthesis"`, 3단계)**: 스코프의 활성 결정(비오염·비외부)에서 반복 판단 기준을 합성합니다(`membridge synthesize --scope ... [--dry-run]`). heuristic은 결정들에 2건 이상 반복 등장하는 기준어를 결정론적으로 추출하고, LLM 모드(`judge.mode=openai_compatible`)는 같은 provider·토큰 예산을 재사용하며 실패 시 heuristic 폴백 없이 `deferred`를 반환합니다. 결과는 `kind='synthesis'` 승인 대기(`batch_digest`)로만 저장되고, 승인 시 `synthesis_sources`(소스 결정+빌드 시 해시)·`derived_from` 엣지·Vault frontmatter(`derived_from`)가 남아 근거 추적이 가능합니다. heuristic 모드는 보조용(오프라인·저비용)이며 실사용 판단 기준 품질은 LLM 모드(`judge.mode=openai_compatible`)를 권장합니다. 소스가 개정/폐기/삭제되면 합성은 `is_stale`로 표시되며 프로필 `CORE_PROFILE.md`의 "Judgment Criteria (synthesis)" 섹션에 반영됩니다. `scripts/eval_synthesis.py`로 CI 게이트합니다.
 - **비서 모드 (`--mode assistant`, cycle 4)**: `membridge-mcp --mode assistant [--domains work,finance,...]` 로 바인딩하면 허용 스코프가 `global/user`, `agent/<id>`, 지정한 `domain/<area>`(기본 6종: work/finance/health/relationships/learning/daily)로 제한됩니다. 기본 `remember` 스코프는 `global/user`이며, `project/*` 등 비허용 스코프는 `FORBIDDEN_SCOPE`(403)로 차단됩니다. 데몬이 재시작되어 IPC 포트가 바뀌어도 MCP 어댑터가 `run/`을 다시 읽어 자동 재연결합니다.
@@ -104,12 +104,22 @@ membridged --home ~/.membridge
 ```text
 membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
           rebuild-state | purge <id> | pin <id> | unpin <id>
+          status | review (TTY) | ingest --source-ref <ref> [--file|--text]
           approve <revision_id> --scope <scope> | quarantine {list|import|discard}
           synthesize --scope <scope> [--dry-run] | eval <dataset.json> [--source active|archive|both]
 ```
 
-- `verify`, `flush-wal`, `gc`, `pin`, `unpin`, `purge`, `approve`, `synthesize`, `eval`는 데몬 실행 중이면 IPC로 무중단 위임됩니다(`pin/unpin/purge/approve/synthesize`는 `--approve-token` 필요).
+- `verify`, `flush-wal`, `gc`, `pin`, `unpin`, `purge`, `approve`, `synthesize`, `eval`는 데몬 실행 중이면 IPC로 무중단 위임됩니다(`pin/unpin/purge/approve/synthesize/eval`은 `--approve-token` 필요; `eval`은 서브커맨드 뒤 `--approve-token`도 허용).
 - `rebuild-state`, `reindex`, `quarantine import`는 데몬을 중지한 뒤 실행합니다(실행 중이면 `DAEMON_RUNNING`, exit 5).
+- `status`: 데몬 실행 여부(transport/port·socket), active/archived/pending 건수, embedding/judge provider, 최근 스냅샷·무결성 상태를 JSON으로 출력.
+- `review`: TTY 전용 대화형 승인 CLI. 번호로 항목을 고르고 `[a]pprove / [r]eject / [s]kip` 처리하며, 사용자가 a/r을 직접 입력한 시점에만 `~/.membridge/admin.token`을 자동 로드해 데몬 IPC(`admin_approve`/`admin_reject`)로 반영합니다. 비대화형 `approve`의 `--approve-token` fail-closed 계약은 그대로입니다.
+- `ingest`: 로컬 노트/메일 원문을 `--source-ref` 멱등키로 중복 방지 적재(Pre-WAL 마스킹). `--author self`는 `user_direct`, `--author external`은 `external_untrusted`+taint로 분류됩니다.
+- `taint.idle_ttl_seconds` 기본값은 `0`(비활성)이며 새 대화 시작 시 `reset_session`이 표준 경로입니다.
+
+### 로컬 커넥터·자동 기동
+
+- `connectors/watch_notes.py`: 로컬 마크다운/텍스트 폴더(Obsidian vault 등) 신규·변경 파일을 SHA-256 `source_ref` 중복 방지와 마스킹 적재로 `membridge ingest`에 연결(`connectors/README.md`).
+- `scripts/service_setup.py install|status|uninstall [--dry-run]`: Windows 시작프로그램/작업 스케줄러, macOS launchd, Linux systemd --user 로그인 자동 기동 설정(표준 라이브러리만 사용).
 
 ### 검색 품질 평가 (`membridge eval`)
 
@@ -126,6 +136,7 @@ membridge --home ~/.membridge eval dataset.json --min-hit5 0.9 --min-mrr 0.8   #
 ```
 
 각 항목은 `query`와 `expected_ids` 또는 `expected_keywords`가 필요하며, `scope`를 생략하면 로컬 홈 전체 스코프를 평가합니다(운영자 CLI 전용, MCP 미노출). dataset 오류는 exit 2로 종료합니다.
+`evals/stage1_realistic.json`처럼 `memories`(50건 이상 코퍼스) + `queries`(20건 이상)를 함께 가진 **내장 코퍼스 평가셋**은 격리된 임시 홈에 시드한 뒤 현재 `config.yaml`의 임베딩 provider로 평가하므로, `embedding.provider`를 `none`↔`ollama` 등으로 바꿔 FTS 단독 vs 하이브리드 품질을 같은 데이터셋으로 비교할 수 있습니다. `--include-untrusted`를 주면 untrusted/tainted 기억도 평가에 포함합니다.
 
 ### 호스트 훅 예시 (`hooks/`)
 

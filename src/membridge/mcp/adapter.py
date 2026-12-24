@@ -28,17 +28,20 @@ from membridge.security.pre_wal import sanitize_for_wal
 
 
 DEFAULT_ASSISTANT_DOMAINS = ("work", "finance", "health", "relationships", "learning", "daily")
-DEFAULT_TAINT_IDLE_TTL_SECONDS = 1800.0
+DEFAULT_TAINT_IDLE_TTL_SECONDS = 0.0  # 기본 비활성 (config: taint.idle_ttl_seconds)
 
 
-def taint_idle_ttl_seconds() -> float:
-    """세션 오염이 오래 유휴 상태였다면 자동 해제할 TTL(초). 0 이하는 비활성화."""
+def taint_idle_ttl_seconds(configured: float = DEFAULT_TAINT_IDLE_TTL_SECONDS) -> float:
+    """세션 오염 유휴 TTL(초). config 값이 기본이며, env MEMBRIDGE_TAINT_IDLE_TTL_SECONDS가 있으면 우선한다."""
     raw = os.environ.get("MEMBRIDGE_TAINT_IDLE_TTL_SECONDS")
-    if raw is None:
-        return DEFAULT_TAINT_IDLE_TTL_SECONDS
+    if raw is not None:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
     try:
-        return float(raw)
-    except ValueError:
+        return float(configured)
+    except (TypeError, ValueError):
         return DEFAULT_TAINT_IDLE_TTL_SECONDS
 
 
@@ -53,14 +56,15 @@ class BoundSession:
     _session_tainted: bool = field(default=False, repr=False)
     tainted_at: float = 0.0
     last_activity_at: float = field(default_factory=time.time)
+    taint_idle_ttl: float = DEFAULT_TAINT_IDLE_TTL_SECONDS
     supports_turn_hooks: bool = False
 
     @property
     def session_tainted(self) -> bool:
-        """유휴 TTL을 지난 오염은 대화 재사용 시 자동 해제한다(영구 고착 방지)."""
+        """유휴 TTL(config taint.idle_ttl_seconds, 기본 0=비활성)을 지난 오염은 자동 해제한다."""
         if not self._session_tainted:
             return False
-        ttl = taint_idle_ttl_seconds()
+        ttl = taint_idle_ttl_seconds(self.taint_idle_ttl)
         if ttl > 0 and (time.time() - self.last_activity_at) >= ttl:
             self._session_tainted = False
             self.tainted_at = 0.0
@@ -132,6 +136,7 @@ class MemBridgeMCPAdapter:
             mode=clean_mode,
             domains=clean_domains,
             last_seen_profile_version=get_profile_version(daemon.state_conn),
+            taint_idle_ttl=float(getattr(getattr(daemon.config, "taint", None), "idle_ttl_seconds", 0.0)),
             supports_turn_hooks=supports_turn_hooks,
         )
 
@@ -292,6 +297,7 @@ class MemBridgeMCPAdapter:
         query: str,
         kinds: Optional[list[str]] = None,
         limit: int = 10,
+        include_untrusted: bool = False,
     ) -> dict[str, Any]:
         items = recall_index(
             self.daemon.state_conn,
@@ -302,6 +308,7 @@ class MemBridgeMCPAdapter:
             limit=limit,
             vec_loaded=self.daemon.tx.vec_loaded,
             embedding_provider=self.daemon.embedding_provider,
+            include_untrusted=bool(include_untrusted),
         )
         # D7 보완: 요약만 노출돼도 오염 기억이 섞이면 세션을 오염 표시한다
         if items and not self.session.session_tainted:
@@ -425,6 +432,8 @@ class MemBridgeMCPAdapter:
                 content=content,
                 allowed_scopes=self.session.allowed_scopes,
                 limit=3,
+                state_conn=self.daemon.state_conn,
+                include_untrusted=False,
             )
             # I9: 완전 동일 문장은 충돌이 아니라 NOOP 후보이므로 WAL로 흘려보내 confirm_count 경로를 타게 한다
             predicted_summary = (content.splitlines()[0] if content.splitlines() else content).strip()[:160]
@@ -729,6 +738,7 @@ class MemBridgeMCPAdapter:
         query: str,
         include_superseded: bool = True,
         limit: int = 5,
+        include_untrusted: bool = False,
     ) -> dict[str, Any]:
         items = search_archive(
             self.daemon.tx.index_conn,
@@ -736,5 +746,11 @@ class MemBridgeMCPAdapter:
             allowed_scopes=self.session.allowed_scopes,
             include_superseded=include_superseded,
             limit=limit,
+            state_conn=self.daemon.state_conn,
+            include_untrusted=bool(include_untrusted),
         )
+        # recall_index와 동일한 오염 계약: 명시적으로 연 untrusted 아카이브 요약도 세션을 오염시킨다.
+        if items and not self.session.session_tainted:
+            if self._ids_tainted([str(it.get("id")) for it in items]):
+                self.session.session_tainted = True
         return {"items": items, "meta": self._meta()}

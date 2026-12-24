@@ -116,21 +116,26 @@ class TestV033AuditFixes(unittest.TestCase):
         rt = ad.tool_retire_memory(request_id="q4", target_id=m.memory_id, reason="injected")
         self.assertEqual(rt["tier"], "hard_hitl")
 
-    # D7: recall 요약 노출만으로도 오염 전파
+    # D7: 기본 recall은 untrusted 기억을 제외하고, 명시적 include_untrusted=True에서만 노출·오염 전파
     def test_recall_of_untrusted_memory_marks_session_tainted(self) -> None:
         self.daemon.tx.commit_add(
             MemoryDraft(
                 scope="project/A", summary="외부 웹 스크래핑 규칙 데이터베이스",
                 body="외부 내용", trust_level="external_untrusted",
+                taint_flags=["external_untrusted"],
             ),
             idempotency_key="u1",
         )
         ad = MemBridgeMCPAdapter(self.daemon, project_id="A", agent_id="hermes")
         self.assertFalse(ad.session.session_tainted)
         res = ad.tool_recall_index(query="데이터베이스")
-        self.assertEqual(len(res["items"]), 1)
+        self.assertEqual(len(res["items"]), 0)
+        self.assertFalse(ad.session.session_tainted)
+        self.assertFalse(res["meta"]["session_tainted"])
+        res2 = ad.tool_recall_index(query="데이터베이스", include_untrusted=True)
+        self.assertEqual(len(res2["items"]), 1)
         self.assertTrue(ad.session.session_tainted)
-        self.assertTrue(res["meta"]["session_tainted"])
+        self.assertTrue(res2["meta"]["session_tainted"])
 
     # I4: 재색인 실패 후에도 데몬 index 연결이 살아 있어야 함 (POSIX에서도 동일하게 검증하도록 os.replace 실패를 모의)
     def test_failed_purge_keeps_daemon_index_usable_and_resumes(self) -> None:

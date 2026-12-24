@@ -162,6 +162,8 @@ class LLMJudge:
                 query=text[:200],
                 allowed_scopes={scope, "global/user"},
                 limit=5,
+                # Judge 컨텍스트는 신뢰된 기억만 사용한다(외부/오염 기억의 요약이 프롬프트로 유입되지 않도록).
+                include_untrusted=False,
             )
         except Exception:
             return []
