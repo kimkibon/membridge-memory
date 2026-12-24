@@ -329,7 +329,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("init-token", help="Generate ~/.membridge/admin.token (0600)")
+    p_init = sub.add_parser("init-token", help="Generate ~/.membridge/admin.token (0600)")
+    p_init.add_argument("--quiet", action="store_true", help="Do not print the token value (save to admin.token only)")
+    p_setup = sub.add_parser(
+        "setup",
+        help="Configure embedding/search (none/ollama/openai/gemini) and Judge (heuristic/host/ollama/openai/gemini) choices",
+    )
+    p_setup.add_argument(
+        "--embedding",
+        choices=("none", "ollama", "openai", "gemini"),
+        default=None,
+        help="Embedding provider: none (FTS only), local ollama, cloud openai/gemini",
+    )
+    p_setup.add_argument(
+        "--judge",
+        choices=("heuristic", "host", "ollama", "openai", "gemini"),
+        default=None,
+        help="Judge mode: heuristic, host (agent judges), local ollama, cloud openai/gemini",
+    )
+    p_setup.add_argument("--embedding-model", default=None)
+    p_setup.add_argument("--embedding-dim", type=int, default=None)
+    p_setup.add_argument("--embedding-base-url", default=None)
+    p_setup.add_argument("--embedding-api-key-env", default=None, help="Env var NAME (never the key value)")
+    p_setup.add_argument("--judge-model", default=None)
+    p_setup.add_argument("--judge-base-url", default=None)
+    p_setup.add_argument("--judge-api-key-env", default=None, help="Env var NAME (never the key value)")
+    p_setup.add_argument("--daily-token-limit", type=int, default=None)
+    p_setup.add_argument("--force", action="store_true", help="Backup existing config.yaml and overwrite")
+    p_setup.add_argument("--dry-run", action="store_true", help="Print selections/yaml without changing files")
     sub.add_parser("verify", help="Verify Vault file integrity without overwriting originals")
     sub.add_parser("reconcile", help="Run startup reconciliation (quarantine unregistered files)")
     p_flush = sub.add_parser("flush-wal", help="Consume wal/stm_queue.jsonl and commit/queue memories")
@@ -436,8 +463,32 @@ def app(argv: Optional[list[str]] = None) -> int:
         token_file.write_text(token + "\n", encoding="utf-8")
         if os.name != "nt":
             os.chmod(token_file, 0o600)
-        print(json.dumps({"status": "created", "token_file": str(token_file), "token": token}, ensure_ascii=False, indent=2))
+        payload: dict[str, Any] = {"status": "created", "token_file": str(token_file)}
+        if not bool(getattr(args, "quiet", False)):
+            payload["token"] = token
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
+
+    if args.command == "setup":
+        from membridge.setup_wizard import run_setup
+
+        code, result = run_setup(
+            paths.home,
+            embedding=args.embedding,
+            judge=args.judge,
+            embedding_model=args.embedding_model,
+            embedding_dim=args.embedding_dim,
+            embedding_base_url=args.embedding_base_url,
+            embedding_api_key_env=args.embedding_api_key_env,
+            judge_model=args.judge_model,
+            judge_base_url=args.judge_base_url,
+            judge_api_key_env=args.judge_api_key_env,
+            daily_token_limit=args.daily_token_limit,
+            force=bool(args.force),
+            dry_run=bool(args.dry_run),
+        )
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return code
 
     if args.command == "review":
         return run_review(paths, approve_token=args.approve_token)

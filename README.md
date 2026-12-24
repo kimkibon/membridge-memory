@@ -56,13 +56,49 @@ cd membridge-memory
 pip install -e .
 ```
 
+### 설치 직후 선택할 것 (로컬 / 클라우드 / 사용 안 함)
+
+MemBridge는 **아무 선택 없이도 FTS 키워드 검색 + heuristic 판정**으로 바로 동작합니다. 외부 API 키나 Ollama가 꼭 필요한 것은 아닙니다. 아래 두 영역은 설치 시 사용자가 직접 고르는 값이며, `membridge setup` 마법사(대화형) 또는 플래그(비대화형)로 명시적으로 선택합니다.
+
+| 영역 | 선택지 | `setup` 값 | 동작·주의 |
+|---|---|---|---|
+| 임베딩(하이브리드 검색) | 사용 안 함 | `--embedding none` (기본) | FTS 키워드 검색만, 외부 전송 없음 |
+| | 로컬 Ollama | `--embedding ollama` | 예: `bge-m3` (`dim 1024`), 데이터 로컬 유지 |
+| | 클라우드 OpenAI | `--embedding openai` | 예: `text-embedding-3-small` (`dim 1536`), 검색어·기억 텍스트를 OpenAI로 전송 |
+| | 클라우드 Gemini | `--embedding gemini` | 예: `gemini-embedding-001` (`dim 768`), 검색어·기억 텍스트를 Google로 전송 |
+| Judge(기억 추출/합성) | heuristic | `--judge heuristic` (기본) | 로컬 규칙, 외부 호출 없음 |
+| | host (에이전트가 판정) | `--judge host` | MemBridge API 키 불필요, 에이전트가 `list_judge_queue`/`submit_judgments` 처리 |
+| | 로컬 Ollama LLM | `--judge ollama` | 예: `qwen2.5:7b`, 데이터 로컬 유지 |
+| | 클라우드 OpenAI | `--judge openai` | 예: `gpt-4o-mini`, 마스킹된 기억 텍스트를 OpenAI로 전송 |
+| | 클라우드 Gemini | `--judge gemini` | 예: `gemini-2.5-flash`, 마스킹된 기억 텍스트를 Google로 전송 |
+
+```bash
+# 대화형 마법사 (터미널)
+membridge --home ~/.membridge setup
+
+# 비대화형 예시 (에이전트가 사용자 선택을 받은 뒤 실행)
+membridge --home ~/.membridge setup --embedding none --judge heuristic
+membridge --home ~/.membridge setup --embedding ollama --judge ollama
+membridge --home ~/.membridge setup --embedding openai --judge openai
+membridge --home ~/.membridge setup --embedding gemini --judge gemini
+membridge --home ~/.membridge setup --embedding openai --judge host --dry-run
+```
+
+- 모델/차원/base_url 변경: `--embedding-model`, `--embedding-dim`, `--embedding-base-url`, `--judge-model`, `--judge-base-url`, `--daily-token-limit`.
+- 클라우드 API 키는 **값이 아니라 환경변수 이름만** 저장합니다(`--embedding-api-key-env OPENAI_API_KEY`, `--judge-api-key-env GEMINI_API_KEY` 등). 키 값을 채팅·config·로그에 입력하지 말고, 본인 셸/시크릿 저장소에 환경변수로 두세요. 미설정 시 `warnings`에 변수 이름만 알려줍니다.
+- 기존 `config.yaml`이 있으면 무단으로 덮어쓰지 않고 `--force` 시 타임스탬프 백업(`config.yaml.bak.<시각>`)을 남깁니다. `--dry-run`은 파일을 쓰지 않고 선택 결과와 미리보기만 출력합니다.
+- `setup`은 홈/설정만 준비합니다. 이어서 `verify → reconcile → init-token --quiet → (임베딩 켠 경우) reindex → membridged` 순으로 진행하세요. `init-token --quiet`는 토큰 값을 출력하지 않고 `admin.token` 파일에만 저장합니다.
+
 ## 빠른 시작
 
 ```bash
-# 1) 홈 초기화 및 관리자 토큰
+# 0) 검색/임베딩/Judge 선택 (기본: --embedding none --judge heuristic)
+membridge --home ~/.membridge setup --embedding none --judge heuristic
+
+# 1) 홈 초기화 및 관리자 토큰 (--quiet는 값을 출력하지 않음)
 membridge --home ~/.membridge verify
 membridge --home ~/.membridge reconcile
-membridge --home ~/.membridge init-token
+membridge --home ~/.membridge init-token --quiet
 
 # 2) 데몬 실행 (별도 터미널 또는 백그라운드)
 membridged --home ~/.membridge
@@ -102,7 +138,7 @@ membridged --home ~/.membridge
 ## 관리자 CLI
 
 ```text
-membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
+membridge init-token [--quiet] | setup | verify | reconcile | flush-wal | gc | reindex [--dry-run]
           rebuild-state | purge <id> | pin <id> | unpin <id>
           status | review (TTY) | ingest --source-ref <ref> [--file|--text]
           service {install,status,uninstall} [--dry-run] [--windows-method startup|schtasks]
@@ -121,6 +157,36 @@ membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
 
 - `connectors/watch_notes.py`: 로컬 마크다운/텍스트 폴더(Obsidian vault 등) 신규·변경 파일을 SHA-256 `source_ref` 중복 방지와 마스킹 적재로 `membridge ingest`에 연결(`connectors/README.md`).
 - `membridge service install|status|uninstall [--dry-run]`: Windows 시작프로그램/작업 스케줄러, macOS launchd, Linux systemd --user 로그인 자동 기동 설정(표준 라이브러리만 사용; `scripts/service_setup.py`와 동일 로직).
+
+- `init-token --quiet`: `admin.token`만 생성하고 토큰 원문은 stdout에 출력하지 않습니다.
+- `setup`: 첫 실행/재설정 마법사. 임베딩(`none|ollama|openai|gemini`)과 Judge(`heuristic|host|ollama|openai|gemini`)를 선택해 `config.yaml`을 생성합니다. 플래그 없이 TTY에서 실행하면 대화형으로 묻고, 에이전트/스크립트에서는 `--embedding ... --judge ...`로 비대화형 실행합니다(`--dry-run`, `--force` 지원).
+
+### 클라우드 임베딩/Judge 설정 예시
+
+```yaml
+# 둘 다 클라우드(OpenAI/Gemini) 조합 가능 — 위 setup --embedding openai --judge gemini로도 생성됩니다.
+embedding:
+  provider: "openai"          # none | ollama | openai | gemini
+  model_id: "text-embedding-3-small"
+  dim: 1536
+  base_url: "https://api.openai.com/v1"
+  api_key_env: "OPENAI_API_KEY"   # 값이 아니라 환경변수 '이름'
+  timeout_seconds: 30
+judge:
+  mode: "openai_compatible"   # heuristic | host | openai_compatible (mode 별칭 ollama/openai/gemini 허용)
+  provider: "gemini"          # openai_compatible | ollama | openai | gemini
+  model_id: "gemini-2.5-flash"
+  base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
+  api_key_env: "GEMINI_API_KEY"   # 값이 아닌 환경변수 이름
+  daily_token_limit: 200000
+  timeout_seconds: 60
+  max_retries: 2
+  wal_flush_interval_seconds: 15
+taint:
+  idle_ttl_seconds: 0
+```
+
+클라우드 모드에서는 검색어/마스킹된 기억 텍스트가 선택한 공급자로 전송됩니다. API 키는 `OPENAI_API_KEY`/`GEMINI_API_KEY` 같은 환경변수로 셸/시크릿 저장소에 두고, `config.yaml`·대화·로그에는 변수 이름만 남기세요.
 
 ### 100% 로컬 Ollama 설정 예시
 
@@ -242,7 +308,8 @@ membridge --home ~/.membridge reindex
 
 - Pre-WAL 마스킹은 알려진 패턴·고엔트로피 규칙 기반이며 짧은 평문 시크릿은 탐지하지 못합니다.
 - `admin.token`/`membridged.token`은 같은 OS 사용자가 읽을 수 있으므로 사고·우회 방지용 방어층입니다(OS 계정 격리 수준의 보안은 아님).
-- `openai_compatible` Judge는 선택한 서버로 마스킹된 기억 텍스트와 관련 기억 top-5(마스킹)를 전송합니다. 외부 전송을 원하지 않으면 `heuristic` 또는 `host`를 사용하세요.
+- `embedding.provider: openai|gemini`인 클라우드 임베딩은 검색어와 마스킹된 기억 텍스트를 해당 공급자로 전송합니다.
+- `openai_compatible` Judge는 선택한 서버로 마스킹된 기억 텍스트와 관련 기억 top-5(마스킹)를 전송합니다. 외부 전송을 원하지 않으면 `heuristic`, `host`, 또는 로컬 `ollama`를 사용하세요.
 - `remember` 기본값은 `agent_generated`이며 휴리스틱 Judge에서는 `batch_digest` 승인 대기로 남습니다. 자동 커밋이 필요하면 사용자 발화에 한해 `role="user"`를 명시하거나 host Judge에서 신뢰도를 판정하세요.
 - 거버넌스 메타(Vault frontmatter의 `trust_level`/`importance`/`taint_flags`)는 작성 시점 스냅샷입니다. 이후 바뀌는 `pinned`/`status`는 state events·스냅샷·tombstone 사이드카가 원천이므로, 이벤트 아카이브까지 모두 삭제하면 핀 상태는 복원되지 않습니다.
 - `git.auto_commit_on_session_end`는 아직 실행기가 연결되지 않은 예약 설정입니다.

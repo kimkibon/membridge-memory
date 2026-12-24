@@ -204,6 +204,17 @@ def _resolve_judge_key_env(configured: str, provider: str) -> str:
     return configured
 
 
+def _effective_judge_provider(judge_d: dict[str, Any]) -> str:
+    """Resolve provider for status/key-env, honoring mode aliases (ollama/openai/gemini)."""
+    mode = str(judge_d.get("mode", "heuristic")).strip().lower()
+    provider = (
+        str(judge_d.get("provider", "openai_compatible")).strip().lower() or "openai_compatible"
+    )
+    if mode in ("ollama", "openai", "gemini"):
+        return mode
+    return provider
+
+
 def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None) -> MemBridgeConfig:
     """패키지 내장 default.yaml (또는 repo config/default.yaml) -> ~/.membridge/config.yaml -> config_file 병합."""
     bundled_yaml = Path(__file__).resolve().parent / "default.yaml"
@@ -248,8 +259,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
         ),
         judge=JudgeConfig(
             mode=str(judge_d.get("mode", "heuristic")).strip().lower() or "heuristic",
-            provider=str(judge_d.get("provider", "openai_compatible")).strip().lower()
-            or "openai_compatible",
+            provider=_effective_judge_provider(judge_d),
             daily_token_limit=int(judge_d.get("daily_token_limit", 500000)),
             timeout_seconds=int(judge_d.get("timeout_seconds", 30)),
             max_retries=int(judge_d.get("max_retries", 2)),
@@ -259,8 +269,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
             model_id=str(judge_d.get("model_id", "")),
             api_key_env=_resolve_judge_key_env(
                 str(judge_d.get("api_key_env", "OPENAI_API_KEY")),
-                str(judge_d.get("provider", "openai_compatible")).strip().lower()
-                or "openai_compatible",
+                _effective_judge_provider(judge_d),
             ),
         ),
         taint=TaintConfig(

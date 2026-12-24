@@ -11,6 +11,32 @@ You are connected to the local `membridged` single-writer daemon via the `membri
 
 In assistant mode, **scope is mandatory for every `remember` call about a personal fact** — never leave it to the `global/user` default for life/work areas: work decisions/weekend work rules/meetings/deploys/tech stack → `domain/work`; investment/finance/pricing → `domain/finance`; health/exercise → `domain/health`; relationships/family → `domain/relationships`; learning/courses → `domain/learning`; daily/hobbies/pets → `domain/daily`; `global/user` is ONLY for truly global preferences/instructions (e.g. reporting style). `remember` without `scope` defaults to `project/<id>` in project mode and `global/user` in assistant mode. Never attempt `project/*` in assistant mode — out-of-scope calls are rejected with `FORBIDDEN_SCOPE` (403); tell the user you cannot access that scope. `recall_index` / `search_archive` only see memories inside your session's allowed scopes.
 
+## First-run setup (install / fresh home)
+
+When the user asks you to install, set up, or "just clone and run" MemBridge (e.g. "이 저장소 설치하고 작동해줘") and `<home>/config.yaml` does not exist yet, **do not silently pick local, cloud, or embeddings for them**. Ask the user these choices first (present numbered options with defaults), then run non-interactive flags:
+
+1. **임베딩(하이브리드 검색)** — `none`(FTS only, 기본) / `ollama`(로컬 Ollama, 예: `bge-m3`) / `openai`(클라우드 OpenAI) / `gemini`(클라우드 Gemini)
+2. **Judge(기억 추출·합성)** — `heuristic`(기본, 규칙 기반) / `host`(에이전트인 네가 `list_judge_queue`→`submit_judgments`로 직접 판정) / `ollama`(로컬 LLM, 예: `qwen2.5:7b`) / `openai`(클라우드) / `gemini`(클라우드)
+
+Tell the user cloud options send queries/memory text to the chosen provider and need an API key in an environment variable. Ask only for the **env var name** (e.g. `OPENAI_API_KEY`), never for the raw key value; tell them to `export`/set it as a secret. Do not write raw keys to config/chat/logs. If the user says "알아서/추천", choose `--embedding none --judge heuristic` (no external calls) and say so, or recommend local Ollama when they want hybrid search without cloud.
+
+```bash
+membridge --home ~/.membridge setup --embedding <none|ollama|openai|gemini> --judge <heuristic|host|ollama|openai|gemini> [--embedding-model ...] [--judge-model ...] [--embedding-api-key-env OPENAI_API_KEY] [--judge-api-key-env GEMINI_API_KEY] [--dry-run]
+# TTY 사용자는 대화형 `membridge --home ~/.membridge setup`도 가능
+membridge --home ~/.membridge verify
+membridge --home ~/.membridge reconcile
+membridge --home ~/.membridge init-token --quiet   # 토큰 값은 파일에만 저장, 출력/보고에 노출 금지
+# embedding != none 이면:
+membridge --home ~/.membridge reindex
+membridged --home ~/.membridge
+membridge --home ~/.membridge service install
+```
+
+- `setup`은 기존 `config.yaml`을 `--force` 없이 덮어쓰지 않습니다(비대화형은 `CONFIG_EXISTS` 오류; `--force`는 `.bak.<시각>` 백업).
+- `openai`/`gemini` 임베딩과 Judge는 모두 지원됩니다. API 키가 없으면 `setup` 결과 `warnings`에 환경변수 이름만 나오므로 사용자에게 그 변수를 설정하라고 안내하세요.
+- `admin.token` 원문은 어떤 출력·요약·로그에도 쓰지 말고 파일 경로만 안내하세요.
+- MCP 연결은 프로필 설정에 `membridge-mcp --home <home> [--mode assistant --domains ...]`를 등록해야 합니다(Hermes는 `hermes mcp add` 사용; 기존 config는 먼저 백업).
+
 ## Core Rules
 1. **Never edit Vault `.md` files directly.** Vault files are read-only audit views; all mutations must go through MemBridge MCP tools.
 2. **Always follow 2-step Pull:**
