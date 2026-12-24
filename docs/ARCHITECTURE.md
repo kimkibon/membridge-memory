@@ -1,10 +1,13 @@
 # MemBridge Architecture
 
 MemBridge gives AI agents durable, local, project- and user-scoped memory without coupling to one agent runtime.
-It ships as two separate distributions sharing one vendored core:
+It ships as a single Python package, `membridge` (`src/membridge`), exposing three entry points:
 
-- `membridge-full` (reference implementation): `membridged` daemon, `membridge-mcp` stdio bridge, `membridge` admin CLI.
-- `membridge-lite` (draft): daemon-less CLI, to be redesigned after Full.
+- `membridged`: single-writer daemon (writer lock, WAL consolidation, GC, profile rendering, boot recovery).
+- `membridge-mcp`: stdio MCP bridge with 10 tools.
+- `membridge`: admin CLI.
+
+The earlier daemon-less `membridge-lite` draft is retired; there is one storage/home layout and one implementation.
 
 ## Storage split
 
@@ -55,6 +58,5 @@ It ships as two separate distributions sharing one vendored core:
 
 ## Distribution & CI
 
-- `core/membridge` is the single source; `scripts/sync_core.py` vendors it into both packages and `.vendored_core_manifest.json` tracks hashes and orphans (`--check` fails on drift).
-- GitHub Actions runs vendoring check, compile, Full tests (87 tests) and Lite tests on Linux and Windows across supported Python versions, then builds both wheels, smoke-installs them in isolated environments, and attaches artifacts to GitHub Releases on version tags. macOS is supported by the code (same POSIX paths/UDS) but is not part of the hosted CI matrix to keep runs fast and reliable.
-- The two distributions share the top-level `membridge` import namespace and must not be installed into the same environment.
+- `src/membridge` is the single source and the only package; the former `core/` → `packages/` vendoring (`scripts/sync_core.py`, `.vendored_core_manifest.json`) and the `membridge-lite` draft distribution were removed with the single-package consolidation.
+- GitHub Actions runs compile, stdlib-only tests and tests-with-optional-deps on Linux and Windows across supported Python versions, then runs the retrieval eval gate (`scripts/eval_retrieval.py --min-recall5 0.9`), builds wheel + sdist, smoke-installs the wheel in an isolated venv, and attaches artifacts to GitHub Releases on version tags. macOS is supported by the code (same POSIX paths/UDS) but is not part of the hosted CI matrix to keep runs fast and reliable.

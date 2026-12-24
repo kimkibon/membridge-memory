@@ -21,3 +21,5 @@
 - 구현 개요는 [../ARCHITECTURE.md](../ARCHITECTURE.md)를 참고하세요.
 
 > Markdown 파일은 `.docx`에서 자동 변환된 열람용 사본입니다. 표·코드 블록의 원래 서식은 `docx/` 원본을 기준으로 합니다.
+>
+> **참고(2026-12)**: 이 문서들은 당시 듀얼 배포(`membridge-full` / `membridge-lite`)와 `core/` → `packages/` vendoring을 전제로 작성되었습니다. 현재 코드는 `membridge-lite`를 폐기하고 단일 `membridge` 패키지(`src/membridge`)로 통합되었습니다. 현행 구조는 [../ARCHITECTURE.md](../ARCHITECTURE.md)와 루트 [README.md](../../README.md)를 기준으로 합니다.
