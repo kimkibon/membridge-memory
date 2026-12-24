@@ -285,10 +285,14 @@ class MemBridgeIPCServer:
             project_id = str(params["project_id"])
             agent_id = str(params.get("agent_id", "default"))
             supports_turn_hooks = bool(params.get("supports_turn_hooks", False))
+            mode = str(params.get("mode", "project"))
+            domains = params.get("domains")
             adapter = MemBridgeMCPAdapter(
                 self.daemon,
                 project_id=project_id,
                 agent_id=agent_id,
+                mode=mode,
+                domains=domains,
                 supports_turn_hooks=supports_turn_hooks,
             )
             # v0.9(R4): 상한 초과 시 가장 오래 사용되지 않은 세션부터 축출
@@ -312,6 +316,8 @@ class MemBridgeIPCServer:
             return {
                 "session_id": adapter.session.session_id,
                 "allowed_scopes": sorted(adapter.session.allowed_scopes),
+                "mode": adapter.session.mode,
+                "domains": list(adapter.session.domains),
                 "supports_turn_hooks": supports_turn_hooks,
                 "profile_path": str(prof_path),
             }
@@ -399,24 +405,48 @@ class MemBridgeIPCClient:
         *,
         tcp_port: Optional[int] = None,
         auth_token: Optional[str] = None,
+        run_dir: Optional[Path] = None,
     ) -> None:
         self.socket_path = socket_path
         self.tcp_port = tcp_port
         self.auth_token = auth_token
+        self.run_dir = run_dir
         self._req_seq = 0
 
     @classmethod
     def from_run_dir(cls, run_dir: Path) -> "MemBridgeIPCClient":
-        sock_path = run_dir / "membridged.sock"
-        port_path = run_dir / "membridged.port"
-        token_path = run_dir / "membridged.token"
+        client = cls(run_dir=run_dir)
+        client._refresh_endpoint(run_dir)
+        return client
+
+    def _refresh_endpoint(self, run_dir: Optional[Path] = None) -> bool:
+        """run/ 디렉터리의 현재 포트/토큰/소켓을 다시 읽는다(데몬 재시작 후 자동 재연결용)."""
+        rd = run_dir or self.run_dir
+        if rd is None:
+            return False
+        sock_path = rd / "membridged.sock"
+        port_path = rd / "membridged.port"
+        token_path = rd / "membridged.token"
         if _supports_unix_socket() and sock_path.exists():
-            return cls(socket_path=sock_path)
+            self.socket_path = sock_path
+            self.tcp_port = None
+            self.auth_token = None
+            return True
         if port_path.exists():
-            port = int(port_path.read_text(encoding="utf-8").strip())
+            try:
+                port = int(port_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                return False
             token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
-            return cls(tcp_port=port, auth_token=token)
-        return cls(socket_path=sock_path)
+            self.tcp_port = port
+            self.socket_path = None
+            self.auth_token = token
+            return True
+        if sock_path.exists():
+            self.socket_path = sock_path
+            self.tcp_port = None
+            return True
+        return False
 
     def _connect(self, timeout: float) -> socket.socket:
         if self.tcp_port is not None:
@@ -432,6 +462,19 @@ class MemBridgeIPCClient:
         raise ConnectionError("No valid IPC endpoint configured")
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0) -> Any:
+        try:
+            return self._call_once(method, params, timeout=timeout)
+        except PermissionError:
+            raise
+        except (ConnectionError, OSError):
+            # 데몬이 재시작되어 포트/소켓이 바뀐 경우: run/ 디렉터리를 다시 읽고 1회 재시도
+            if self.run_dir is not None and self._refresh_endpoint():
+                return self._call_once(method, params, timeout=timeout)
+            raise
+
+    def _call_once(
+        self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0
+    ) -> Any:
         deadline = time.monotonic() + timeout
         delay = 0.05
         last_err: Optional[Exception] = None

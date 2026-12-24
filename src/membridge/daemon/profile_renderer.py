@@ -203,7 +203,8 @@ def render_affected_profiles(
         if sc.startswith("project/"):
             project_ids.add(sc[len("project/") :])
 
-    if "global/user" in scope_set or not project_ids:
+    if "global/user" in scope_set:
+        # 전역 변경은 모든 프로젝트 프로필에 반영된다
         rows = state_conn.execute(
             "SELECT DISTINCT scope FROM memory_state WHERE scope LIKE 'project/%'"
         ).fetchall()
@@ -213,6 +214,11 @@ def render_affected_profiles(
                 project_ids.add(sc[len("project/") :])
         if not project_ids:
             project_ids.add("default")
+    elif not project_ids:
+        # cycle 4: domain/* · agent/* 변경은 프로젝트 프로필과 무관하다.
+        # (기존 동작은 모든 project/* 프로필을 다시 렌더해 assistant 세션에 타 프로젝트
+        #  프로필 경로가 노출되는 문제가 있었다 — 도메인 스코프만으로는 프로필을 렌더하지 않는다.)
+        return []
 
     rendered: list[Path] = []
     for pid in sorted(project_ids):

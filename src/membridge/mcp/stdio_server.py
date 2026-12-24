@@ -49,6 +49,8 @@ def create_mcp_server(
     run_dir: Path,
     project_id: str,
     agent_id: str,
+    mode: str = "project",
+    domains: Optional[list[str]] = None,
     supports_turn_hooks: bool = False,
 ) -> Any:
     """Phase 1 MCP 도구를 FastMCP(stdio) 서버에 바인딩한다 (Unix UDS / Windows TCP 자동 탐색)."""
@@ -69,6 +71,8 @@ def create_mcp_server(
         {
             "project_id": project_id,
             "agent_id": agent_id,
+            "mode": mode,
+            "domains": list(domains or []),
             "supports_turn_hooks": supports_turn_hooks,
         },
     )
@@ -234,6 +238,18 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--project", default=Path.cwd().name)
     parser.add_argument("--agent", default="default")
     parser.add_argument(
+        "--mode",
+        choices=("project", "assistant"),
+        default="project",
+        help="project: global/user + project/<id> + agent/<id>; "
+        "assistant: global/user + agent/<id> + domain/<area> (default six domains)",
+    )
+    parser.add_argument(
+        "--domains",
+        default="",
+        help="Comma-separated domain areas for assistant mode (e.g. work,finance)",
+    )
+    parser.add_argument(
         "--supports-turn-hooks",
         action="store_true",
         help="Enable staged_mutations until finalize_turn is called by trusted host turn-end hooks",
@@ -241,10 +257,13 @@ def main(argv: Optional[list[str]] = None) -> None:
     args = parser.parse_args(argv)
 
     paths = MemBridgePaths(Path(args.home).expanduser())
+    domains = [d.strip() for d in str(args.domains).split(",") if d.strip()]
     mcp = create_mcp_server(
         run_dir=paths.run_dir,
         project_id=args.project,
         agent_id=args.agent,
+        mode=args.mode,
+        domains=domains or None,
         supports_turn_hooks=args.supports_turn_hooks,
     )
     mcp.run()

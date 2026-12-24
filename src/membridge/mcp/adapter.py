@@ -25,22 +25,36 @@ from membridge.security.gate import (
 from membridge.security.pre_wal import sanitize_for_wal
 
 
+DEFAULT_ASSISTANT_DOMAINS = ("work", "finance", "health", "relationships", "learning", "daily")
+
+
 @dataclass
 class BoundSession:
     session_id: str
     project_id: str
     agent_id: str
+    mode: str = "project"  # project | assistant
+    domains: tuple[str, ...] = ()
     last_seen_profile_version: int = 0
     session_tainted: bool = False
     supports_turn_hooks: bool = False
 
     @property
     def allowed_scopes(self) -> set[str]:
+        if self.mode == "assistant":
+            areas = self.domains or DEFAULT_ASSISTANT_DOMAINS
+            return {"global/user", f"agent/{self.agent_id}"} | {
+                f"domain/{d}" for d in areas
+            }
         return {"global/user", f"project/{self.project_id}", f"agent/{self.agent_id}"}
 
     @property
     def project_scope(self) -> str:
         return f"project/{self.project_id}"
+
+    @property
+    def default_scope(self) -> str:
+        return "global/user" if self.mode == "assistant" else self.project_scope
 
 
 class MemBridgeMCPAdapter:
@@ -52,13 +66,27 @@ class MemBridgeMCPAdapter:
         *,
         project_id: str,
         agent_id: str,
+        mode: str = "project",
+        domains: Optional[list[str] | tuple[str, ...]] = None,
         supports_turn_hooks: bool = False,
     ) -> None:
         self.daemon = daemon
+        clean_mode = "assistant" if str(mode).strip().lower() == "assistant" else "project"
+        clean_domains: tuple[str, ...] = ()
+        if clean_mode == "assistant":
+            raw_domains = list(domains or DEFAULT_ASSISTANT_DOMAINS)
+            for item in raw_domains:
+                slug = str(item).strip().lower()
+                if slug and slug not in clean_domains:
+                    clean_domains += (slug,)
+            if not clean_domains:
+                clean_domains = DEFAULT_ASSISTANT_DOMAINS
         self.session = BoundSession(
             session_id=f"sess_{new_ulid()}",
             project_id=project_id,
             agent_id=agent_id,
+            mode=clean_mode,
+            domains=clean_domains,
             last_seen_profile_version=get_profile_version(daemon.state_conn),
             supports_turn_hooks=supports_turn_hooks,
         )
@@ -303,7 +331,7 @@ class MemBridgeMCPAdapter:
         kind: 'atom'(기본) 또는 'decision'. decision 지정 시 kind='decision'이고 decision 객체가 필수다:
         {chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?: [..]}.
         """
-        req_scope = scope or self.session.project_scope
+        req_scope = scope or self.session.default_scope
         if req_scope not in self.session.allowed_scopes:
             raise ScopeForbiddenError(f"FORBIDDEN_SCOPE: {req_scope}")
         raw_kind = str(kind).strip().lower()

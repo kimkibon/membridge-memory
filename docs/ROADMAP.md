@@ -8,7 +8,7 @@
 | 항목 | 값 |
 |---|---|
 | 패키지 | 단일 `membridge` 0.6.0 (`src/membridge`) |
-| 테스트 | `python -m unittest discover -s tests` → 151 tests, OK (skip 1) |
+| 테스트 | `python -m unittest discover -s tests` → 155 tests, OK (skip 1) |
 | 검색 평가 | `scripts/eval_retrieval.py` recall@1/@5 100%, zero_hit 0% |
 | 결정 평가 | `scripts/eval_decisions.py` recall@1/@5 100%, field_assertion_recall 100% (25/25), neg FP 0% |
 | Judge 평가 | `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100% (committed 5/5, deferred 3/3), field 12/12 |
@@ -51,7 +51,7 @@
 4. ~~**LLM Judge v2**: `provider` 매핑(ollama/openai/gemini), 관련 기억 top-5 컨텍스트, 실패 정책(DEFER+재처리), 결정 추출 파이프라인 평가(`eval_judge.py`)~~ (cycle 2 완료, LLM edges는 record-only 유지 결정). 남음: 실제 LLM(로컬 llava/ollama 등) 대상 추출 품질 실측
 5. host Judge 모드의 결정 추출 지침(SKILL/README) — cycle 2에서 DEFER/deferred 지침 반영, cycle 3에서 프로필 합성 섹션 반영 완료
 6. ~~3단계 synthesis 워커 착수(결정 → 판단 기준 패턴 합성)~~ (cycle 3 완료: heuristic/LLM 합성, 승인, 추적성, stale, 프로필, eval)
-7. 후보(2단계 범위 미정): `ingest` 커넥터 입구, `domain/*` + assistant 모드 — 참고안의 아이디어, 보안 결정(admin 전용 IPC·author 자기신고) 선행
+7. 후보(2단계 범위 미정): ~~`domain/*` + assistant 모드~~ (cycle 4에서 구현: `--mode assistant --domains`, 기본 6종, project/* 차단). 남음: `ingest` 커넥터 입구(외부 메일/캘린더 표준 입구)
 8. 실제 LLM(ollama/openai/gemini) 대상 Judge·합성 추출 품질 실측 + 프롬프트 튜닝(현재 평가는 스크립트 mock)
 9. 4단계(분신 위임) 착수 준비: 근거 결정 인용 추천 흐름(설계 포크 → 사용자 게이트)
 10. 주기적 자동 합성 스케줄(데몬 틱에서 소스 변경 감지 시 `synthesize` 자동 큐잉) — cycle 3 MVP는 수동 CLI
@@ -64,3 +64,4 @@
 | 1 | 2026-12-24 | 1급 `kind='decision'`(스키마 v5 `decision_json`+마이그레이션, vault frontmatter/path, FTS 필드 색인, recall/get 반환, Judge·승인·복구·purge·아카이브, `eval_decisions.py`+CI 게이트) | tests 116→129, 결정 eval recall@1/@5 100%, 필드 회수 25/25, 검색 eval 유지 100% | 사용자 게이트: C 선택 |
 | 2 | 2026-12-24 | LLM Judge v2: provider 매핑(ollama/openai/gemini+엔드포인트/키 기본값), 관련 기억 top-5 컨텍스트, 실패 정책 DEFER(`JudgeDeferError`→스키마 v6 `deferred_judge` 보존), `flush-wal --retry-deferred` CLI/IPC, host `DEFER`도 보존, `eval_judge.py`+CI 게이트, docs/SKILL 갱신 | tests 129→139, judge eval accuracy 100%(5 committed+3 deferred), 필드 12/12, 검색/결정 eval 유지 100% | 사용자 게이트: A 선택 |
 | 3 | 2026-12-24 | 3단계 합성 워커: `kind='synthesis'` 소스 수집(비오염·비외부 결정), heuristic 기준어 합성 + LLM synthesizer(Judge provider/budget, 실패 시 deferred), `synthesize` CLI/IPC(admin token), pending `batch_digest` 승인 + `synthesis_sources`/`derived_from`/frontmatter 추적성, stale 전파, `CORE_PROFILE.md` "Judgment Criteria (synthesis)" 섹션, `eval_synthesis.py`+CI 게이트 | tests 139→151, 합성 eval 5/5(heuristic 3+LLM 2), criteria 8/8, citation 9/9, 검색/결정/Judge eval 유지 100% | 자율 진행(GUESS 채택) |
+| 4 | 2026-12-24 | 비서 모드 `--mode assistant --domains`(global/user+agent+domain/*, project/* 403), 기본 스코프 global/user, SKILL 스코프 지침, IPC 클라이언트 데몬 재시작 후 포트 재탐색 자동 재연결, domain/agent 스코프 프로필 fan-out 버그 수정, 6단계 가상 사용자 E2E 검증(하위 프로필 membridge-test) | tests 151→155, 전 단계 시나리오 통과(시크릿 미저장/grep 0, 인젝션 차단, revise 승인·아카이브, 스코프 차단) | 실전 테스트 피드백 반영 |
