@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -350,6 +351,7 @@ class TestHookExamples(unittest.TestCase):
             text=True,
             encoding="utf-8",
             timeout=30,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
         )
 
     def test_prompt_recall_hook_injects_summaries_only_on_cues(self) -> None:

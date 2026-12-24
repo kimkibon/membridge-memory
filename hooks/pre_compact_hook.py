@@ -28,6 +28,17 @@ CUE_WORDS = (
 QUESTION_ENDINGS = ("?", "？", "까?", "까？")
 
 
+def _configure_utf8_stdio() -> None:
+    """Hook stdin/stdout are piped as UTF-8 JSON; Windows default locale (cp1252) must not crash Korean output."""
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _flatten_messages(messages: list[Any]) -> list[str]:
     out: list[str] = []
     for msg in messages:
@@ -98,6 +109,7 @@ def extract_reminders(text: str, *, max_items: int = 5) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="MemBridge example pre-compact hook")
     parser.add_argument("--text", default=None)
     parser.add_argument("--file", default=None)

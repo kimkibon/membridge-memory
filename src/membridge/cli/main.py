@@ -451,7 +451,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def app(argv: Optional[list[str]] = None) -> int:
+    _configure_utf8_stdio()
     args = build_parser().parse_args(argv)
     home = Path(args.home).expanduser()
     paths = MemBridgePaths(home)

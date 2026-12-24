@@ -33,6 +33,17 @@ CUE_WORDS = (
 )
 
 
+def _configure_utf8_stdio() -> None:
+    """Hook stdin/stdout are piped as UTF-8 JSON; Windows default locale (cp1252) must not crash Korean output."""
+    for name in ("stdin", "stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _read_prompt(args: argparse.Namespace) -> str:
     if args.prompt is not None:
         return args.prompt
@@ -71,6 +82,7 @@ def _find_cue(text: str) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="MemBridge example prompt recall hook")
     parser.add_argument("--home", default="~/.membridge")
     parser.add_argument("--project", default="hook")
