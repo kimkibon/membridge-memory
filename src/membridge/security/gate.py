@@ -460,13 +460,17 @@ def approve_pending_revision(
             return {"status": "invalid_payload", "field": "summary", "revision_id": revision_id}
         clean_sum, _ = sanitize_for_wal(str(payload["summary"]))
         clean_body, _ = sanitize_for_wal(str(payload.get("body", payload["summary"])))
+        # 승인은 사람의 결정이지만 external_untrusted(오염 유래) 기억을 user_direct로 세탁하지 않는다.
+        # 승인 후에도 읽는 세션이 오염 전파되도록 신뢰등급을 보존한다(레거시 payload는 기존대로 user_direct).
+        payload_trust = str(payload.get("trust_level") or "user_direct")
+        approved_trust = "external_untrusted" if payload_trust == "external_untrusted" else "user_direct"
         draft = MemoryDraft(
             scope=scope,
             summary=clean_sum,
             body=clean_body,
             kind=str(payload.get("kind", "atom")),  # type: ignore[arg-type]
             atom_type=payload.get("atom_type", "semantic"),
-            trust_level="user_direct",
+            trust_level=approved_trust,  # type: ignore[arg-type]
             importance=importance,
             event_time=payload.get("event_time"),
             valid_until=payload.get("valid_until"),

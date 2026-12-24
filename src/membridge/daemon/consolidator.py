@@ -447,6 +447,7 @@ class WALConsolidator:
                     target_id=None,
                     candidate_payload={
                         "scope": scope,
+                        "trust_level": trust_level,
                         "summary": cand.summary,
                         "body": cand.body,
                         "importance": cand.importance,
