@@ -71,6 +71,19 @@ def _try_delegate_to_daemon(
         return None
 
 
+def _eval_exit_code(result: dict[str, Any], args: argparse.Namespace) -> int:
+    failed = False
+    for stats in (result.get("sources") or {}).values():
+        if int(stats.get("n", 0)) == 0:
+            continue
+        if args.min_hit5 is not None and float(stats.get("hit_at_5", 0.0)) < float(args.min_hit5):
+            failed = True
+        if args.min_mrr is not None and float(stats.get("mrr", 0.0)) < float(args.min_mrr):
+            failed = True
+    result["status"] = "fail" if failed else "pass"
+    return 1 if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="membridge", description="MemBridge Admin CLI")
     parser.add_argument("--home", default=os.environ.get("MEMBRIDGE_HOME", "~/.membridge"))
@@ -118,6 +131,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_syn.add_argument("--dry-run", action="store_true", help="Preview the synthesis candidate without queuing")
     p_syn.add_argument("--limit", type=int, default=0, help="Max decision sources (default 12)")
 
+    p_eval = sub.add_parser(
+        "eval",
+        help="Evaluate retrieval quality (Hit@1/Hit@5/MRR) on a JSON/JSONL dataset",
+    )
+    p_eval.add_argument("dataset", help="Path to JSON or JSONL evaluation dataset")
+    p_eval.add_argument(
+        "--source",
+        choices=("active", "archive", "both"),
+        default="active",
+        help="Evaluate active recall_index (default), search_archive, or both",
+    )
+    p_eval.add_argument("--limit", type=int, default=10, help="Max candidates per query (min 5)")
+    p_eval.add_argument("--min-hit5", type=float, default=None, help="Exit 1 if Hit@5 is below this")
+    p_eval.add_argument("--min-mrr", type=float, default=None, help="Exit 1 if MRR is below this")
+    p_eval.add_argument("--verbose", action="store_true", help="Include per-query detail rows")
+
     p_quar = sub.add_parser("quarantine", help="Manage unregistered files in vault/_quarantine/")
     q_sub = p_quar.add_subparsers(dest="q_action", required=True)
     q_sub.add_parser("list", help="List quarantined files")
@@ -152,6 +181,67 @@ def app(argv: Optional[list[str]] = None) -> int:
         res = discard_quarantined_file(paths, filename=args.filename)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res["status"] == "discarded" else 1
+
+    # P1: 검색 품질 회귀 평가 `membridge eval <dataset>` — 데몬이 있으면 IPC로 위임하고,
+    # 없으면 아래 오프라인 경로(파일 락 + 데몬 코어)에서 실행한다.
+    eval_cases: list[Any] = []
+    eval_sources: tuple[str, ...] = ()
+    if args.command == "eval":
+        from membridge.evaluation import load_eval_dataset
+
+        try:
+            eval_cases = load_eval_dataset(Path(args.dataset))
+        except Exception as exc:
+            print(
+                json.dumps(
+                    {"error": "EVAL_DATASET_ERROR", "message": str(exc)},
+                    ensure_ascii=False,
+                )
+            )
+            return 2
+        eval_sources = (
+            ("active",)
+            if args.source == "active"
+            else ("archive",)
+            if args.source == "archive"
+            else ("active", "archive")
+        )
+        try:
+            delegated = _try_delegate_to_daemon(
+                paths,
+                "eval_dataset",
+                {
+                    "cases": [
+                        {
+                            "query": c.query,
+                            "expected_ids": c.expected_ids,
+                            "expected_keywords": c.expected_keywords,
+                            "scope": c.scope,
+                            "kinds": c.kinds,
+                            "include_superseded": c.include_superseded,
+                        }
+                        for c in eval_cases
+                    ],
+                    "sources": list(eval_sources),
+                    "limit": int(args.limit),
+                    "verbose": bool(args.verbose),
+                },
+                timeout=60.0,
+                raise_rpc_errors=True,
+            )
+        except Exception as exc:
+            print(
+                json.dumps(
+                    {"error": "IPC_RPC_FAILED", "message": str(exc)}, ensure_ascii=False
+                )
+            )
+            return 1
+        if delegated is not None:
+            res = dict(delegated)
+            res["dataset"] = str(Path(args.dataset))
+            code = _eval_exit_code(res, args)
+            print(json.dumps(res, ensure_ascii=False, indent=2))
+            return code
 
     # P2 동시성 보호: verify / flush-wal / gc는 실행 중인 membridged가 있으면 IPC로 위임
     ipc_map = {"verify": "verify", "flush-wal": "flush_wal", "gc": "run_gc"}
@@ -259,6 +349,24 @@ def app(argv: Optional[list[str]] = None) -> int:
 
         daemon = MemBridgeDaemon(paths)
         try:
+            if args.command == "eval":
+                from membridge.evaluation import evaluate_dataset
+
+                res = evaluate_dataset(
+                    daemon.state_conn,
+                    daemon.tx.index_conn,
+                    daemon.paths.vault_dir,
+                    cases=eval_cases,
+                    sources=eval_sources,
+                    limit=int(args.limit),
+                    vec_loaded=daemon.tx.vec_loaded,
+                    embedding_provider=daemon.embedding_provider,
+                    verbose=bool(args.verbose),
+                )
+                res["dataset"] = str(Path(args.dataset))
+                code = _eval_exit_code(res, args)
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+                return code
             if args.command == "reindex":
                 res = daemon.reindex_embeddings(dry_run=bool(args.dry_run))
                 print(json.dumps(res, ensure_ascii=False, indent=2))

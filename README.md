@@ -88,13 +88,16 @@ membridged --home ~/.membridge
 | `recall_index(query, kinds?, limit?)` | 1단계 요약 검색(RRF, `conflict_with`/`contradicts` 동반) |
 | `get_memory(ids)` | 2단계 본문 로드(읽기 시점 SHA-256 검증, 변조본 차단) |
 | `remember(content, ..., force, flush, edges, scope, role, kind, decision)` | 신규 기억 큐잉(WAL) 또는 즉시 반영, 충돌 시 `needs_revise`. `role="agent"`(기본) 또는 `"user"`. `kind="decision"`이면 `decision={chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?}` 필수 |
-| `revise_memory(request_id, target_id, new_summary, new_body, reason, edges?)` | 기존 기억 개정(훅 지원 시 staged, 미지원 시 승인 대기) |
+| `revise_memory(request_id, target_id, new_summary, new_body, reason, edges?, decision?)` | 기존 기억 개정(훅 지원 시 staged, 미지원 시 승인 대기). `decision`으로 구조화 결정 필드 부분 병합 갱신 |
 | `retire_memory(request_id, target_id, reason, target_status)` | 기억 보관/폐기 |
 | `finalize_turn(tainted?, user_utterance?, user_event_id?)` | 턴 종료 훅: staged 개정 확정 |
+| `reset_session()` | 새 대화 시작 시 서버 측 세션 오염(taint) 표시 초기화(기억 불변) |
 | `list_pending(tier?, limit?)` | 세션 스코프로 필터된 승인 대기 목록 |
 | `search_archive(query, include_superseded?, limit?)` | 보관/대체 이력 검색 |
 | `list_judge_queue(limit?)` | host Judge 모드: 판정 대기 WAL 레코드 조회 |
 | `submit_judgments(items)` | host Judge 모드: ADD/NOOP/DEFER 후보 제출 |
+
+- 모든 MCP 도구에는 `ToolAnnotations`(`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`)가 부착됩니다. 읽기 도구(`recall_index`, `get_memory`, `list_pending`, `list_judge_queue`, `search_archive`)는 `readOnlyHint=true`, `revise_memory`/`retire_memory`는 `destructiveHint=true`로 호스트가 자동 승인/주의 도구를 구분할 수 있습니다.
 
 ## 관리자 CLI
 
@@ -102,10 +105,34 @@ membridged --home ~/.membridge
 membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
           rebuild-state | purge <id> | pin <id> | unpin <id>
           approve <revision_id> --scope <scope> | quarantine {list|import|discard}
+          synthesize --scope <scope> [--dry-run] | eval <dataset.json> [--source active|archive|both]
 ```
 
-- `verify`, `flush-wal`, `gc`, `pin`, `unpin`, `purge`, `approve`는 데몬 실행 중이면 IPC로 무중단 위임됩니다(`pin/unpin/purge/approve`는 `--approve-token` 필요).
+- `verify`, `flush-wal`, `gc`, `pin`, `unpin`, `purge`, `approve`, `synthesize`, `eval`는 데몬 실행 중이면 IPC로 무중단 위임됩니다(`pin/unpin/purge/approve/synthesize`는 `--approve-token` 필요).
 - `rebuild-state`, `reindex`, `quarantine import`는 데몬을 중지한 뒤 실행합니다(실행 중이면 `DAEMON_RUNNING`, exit 5).
+
+### 검색 품질 평가 (`membridge eval`)
+
+`recall_index`(활성)와 `search_archive`(보관)의 Hit@1 / Hit@5 / MRR을 JSON/JSONL 데이터셋으로 정량 평가합니다(외부 의존성 없음):
+
+```bash
+membridge --home ~/.membridge eval dataset.json --source both --verbose
+membridge --home ~/.membridge eval dataset.json --min-hit5 0.9 --min-mrr 0.8   # 회귀 시 exit 1
+```
+
+```json
+[{"query": "왜 PostgreSQL로 정했지?", "expected_ids": ["dec_..."], "scope": "project/my-project"},
+ {"query": "주말 업무 원칙", "expected_keywords": ["주말", "워라밸"]}]
+```
+
+각 항목은 `query`와 `expected_ids` 또는 `expected_keywords`가 필요하며, `scope`를 생략하면 로컬 홈 전체 스코프를 평가합니다(운영자 CLI 전용, MCP 미노출). dataset 오류는 exit 2로 종료합니다.
+
+### 호스트 훅 예시 (`hooks/`)
+
+코어 변경 없이 호스트가 선택적으로 붙일 수 있는 경량 예시 2종이 `hooks/`에 있습니다(표준 라이브러리만 사용):
+- `hooks/prompt_recall_hook.py`: 사용자 입력의 회상 단서("예전에", "원칙", "결정", "기억해" 등) 감지 시 `recall_index` 상위 3건 **요약만** 자동 주입(본문/오염 기억 제외). 데몬 미실행 시 조용히 빈 출력.
+- `hooks/pre_compact_hook.py`: 컨텍스트 압축 직전 미저장 핵심 사실/결정 문장을 감지해 `remember`/`revise_memory` 체크리스트를 리마인드(기억을 직접 쓰지 않음).
+사용법·입출력 계약은 `hooks/README.md` 참고.
 
 ## 설정 (`~/.membridge/config.yaml`)
 

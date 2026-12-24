@@ -322,6 +322,21 @@ class MemBridgeIPCServer:
                 "profile_path": str(prof_path),
             }
 
+        if method == "eval_dataset":
+            from membridge.evaluation import evaluate_dataset
+
+            return evaluate_dataset(
+                self.daemon.state_conn,
+                self.daemon.tx.index_conn,
+                self.daemon.paths.vault_dir,
+                cases=params.get("cases") or [],
+                sources=tuple(params.get("sources") or ("active",)),
+                limit=int(params.get("limit", 10)),
+                vec_loaded=self.daemon.tx.vec_loaded,
+                embedding_provider=self.daemon.embedding_provider,
+                verbose=bool(params.get("verbose", False)),
+            )
+
         session_id = str(params["session_id"])
         adapter = self._get_adapter(session_id)
 

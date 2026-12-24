@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -79,17 +80,45 @@ def create_mcp_server(
 
     mcp = FastMCP("membridge")
 
-    @mcp.tool()
+    # P1: MCP ToolAnnotations — 호스트(Claude Code/Codex/Hermes)가 읽기 도구는 자동 승인,
+    # 변경 도구는 주의 도구로 분류할 수 있게 힌트를 부착한다. mcp<2(FastMCP)에서
+    # annotations 인자가 없으면 조용히 생략하고 기존 동작을 유지한다.
+    try:
+        from mcp.types import ToolAnnotations  # type: ignore
+    except Exception:  # pragma: no cover
+        ToolAnnotations = None  # type: ignore[assignment]
+    _supports_annotations = "annotations" in inspect.signature(mcp.tool).parameters
+
+    def _ann(
+        *,
+        read_only: bool,
+        destructive: bool = False,
+        idempotent: bool = False,
+        open_world: bool = False,
+    ) -> Any:
+        if ToolAnnotations is None or not _supports_annotations:
+            return None
+        return ToolAnnotations(
+            readOnlyHint=read_only,
+            destructiveHint=destructive,
+            idempotentHint=idempotent,
+            openWorldHint=open_world,
+        )
+
+    def _tool(ann: Any) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        return mcp.tool(annotations=ann) if ann is not None else mcp.tool()
+
+    @_tool(_ann(read_only=True, destructive=False, idempotent=True))
     def recall_index(query: str, kinds: Optional[list[str]] = None, limit: int = 10) -> dict[str, Any]:
         """1단계 사전 필터 하이브리드 검색 (RRF + contradicts 동반 반환)."""
         return call("recall_index", {"query": query, "kinds": kinds, "limit": limit})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=True, destructive=False, idempotent=True))
     def get_memory(ids: list[str]) -> dict[str, Any]:
         """2단계 본문 로드 (스코프 격리 + 읽기 시점 해시 검증 + 변조본 차단)."""
         return call("get_memory", {"ids": ids})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=False, idempotent=False))
     def remember(
         content: str,
         event_time: Optional[int] = None,
@@ -127,7 +156,7 @@ def create_mcp_server(
             },
         )
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=True, idempotent=True))
     def revise_memory(
         request_id: str,
         target_id: str,
@@ -157,7 +186,7 @@ def create_mcp_server(
             },
         )
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=True, idempotent=True))
     def retire_memory(
         request_id: str,
         target_id: str,
@@ -175,7 +204,7 @@ def create_mcp_server(
             },
         )
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=True, idempotent=True))
     def finalize_turn(
         tainted: bool = False,
         user_utterance: Optional[str] = None,
@@ -191,7 +220,7 @@ def create_mcp_server(
             },
         )
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=False, idempotent=True))
     def reset_session() -> dict[str, Any]:
         """새 대화/새 세션 시작 시 서버 측 세션 오염(taint) 표시를 초기화한다.
 
@@ -199,12 +228,12 @@ def create_mcp_server(
         """
         return call("reset_session", {})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=True, destructive=False, idempotent=True))
     def list_pending(tier: Optional[str] = None, limit: int = 20) -> dict[str, Any]:
         """승인 대기 목록 조회 (읽기 전용, 세션 스코프 필터)."""
         return call("list_pending", {"tier": tier, "limit": limit})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=True, destructive=False, idempotent=True))
     def list_judge_queue(limit: int = 10) -> dict[str, Any]:
         """host Judge 모드: 판정 대기 중인 WAL 레코드 조회 (세션 스코프 필터).
 
@@ -213,7 +242,7 @@ def create_mcp_server(
         """
         return call("list_judge_queue", {"limit": limit})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=False, destructive=False, idempotent=False))
     def submit_judgments(items: list[dict[str, Any]]) -> dict[str, Any]:
         """host Judge 모드: 판정 후보 제출.
 
@@ -224,7 +253,7 @@ def create_mcp_server(
         """
         return call("submit_judgments", {"items": items})
 
-    @mcp.tool()
+    @_tool(_ann(read_only=True, destructive=False, idempotent=True))
     def search_archive(
         query: str,
         include_superseded: bool = True,
