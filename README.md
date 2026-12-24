@@ -42,19 +42,24 @@ MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기�
 
 ## 설치
 
-### GitHub Releases의 wheel 사용
-
-```bash
-pip install https://github.com/kimkibon/membridge-memory/releases/latest/download/membridge-0.6.0-py3-none-any.whl
-```
-
-### 소스에서 설치 (개발)
+### 소스에서 설치 (현재 main, 개발)
 
 ```bash
 git clone https://github.com/kimkibon/membridge-memory.git
 cd membridge-memory
 pip install -e .
+# 하이브리드(임베딩) 검색도 쓸 때만: pip install -e ".[vec]"
 ```
+
+### GitHub Releases의 wheel 사용
+
+릴리스 자산이 게시된 경우에만 사용합니다. 파일명은 [Releases](https://github.com/kimkibon/membridge-memory/releases) 페이지에서 확인하세요. 현재 0.6.0은 아직 릴리스 태그·wheel이 없으면 위 소스 설치를 사용하면 됩니다.
+
+```bash
+pip install "https://github.com/kimkibon/membridge-memory/releases/download/<TAG>/membridge-<VERSION>-py3-none-any.whl"
+```
+
+> 기본 FTS 검색은 `sqlite-vec` 없이 동작합니다. 임베딩(`ollama`/`openai`/`gemini`)을 켤 때만 `vec` extra를 설치하세요.
 
 ### 설치 직후 선택할 것 (로컬 / 클라우드 / 사용 안 함)
 

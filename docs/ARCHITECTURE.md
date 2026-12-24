@@ -4,7 +4,7 @@ MemBridge gives AI agents durable, local, project- and user-scoped memory withou
 It ships as a single Python package, `membridge` (`src/membridge`), exposing three entry points:
 
 - `membridged`: single-writer daemon (writer lock, WAL consolidation, GC, profile rendering, boot recovery).
-- `membridge-mcp`: stdio MCP bridge with 10 tools.
+- `membridge-mcp`: stdio MCP bridge with 11 tools.
 - `membridge`: admin CLI.
 
 The earlier daemon-less `membridge-lite` draft is retired; there is one storage/home layout and one implementation.
