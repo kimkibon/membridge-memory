@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from membridge.config import MemBridgePaths, load_config
+from membridge.decision import compose_index_body, normalize_decision
 from membridge.daemon.transactions import TransactionManager
 from membridge.models import MemoryDraft
 from membridge.retrieval.embeddings import EmbeddingProvider, create_embedding_provider
@@ -75,7 +76,7 @@ def rebuild_state_from_vault_and_events(
     bodies: dict[str, str] = {}
     superseded_targets: set[str] = set()
 
-    for sub in ("atoms", "mocs", "synthesis", "skills"):
+    for sub in ("atoms", "decisions", "mocs", "synthesis", "skills"):
         sub_dir = paths.vault_dir / sub
         if not sub_dir.exists():
             continue
@@ -88,6 +89,12 @@ def rebuild_state_from_vault_and_events(
             atom_type = meta.get("type")
             scope = str(meta.get("scope") or "global/user")
             summary = str(meta.get("summary") or (body.splitlines()[0] if body.splitlines() else mid))
+            fm_decision: dict[str, Any] = {}
+            if kind == "decision" and isinstance(meta.get("decision"), dict):
+                try:
+                    fm_decision = normalize_decision(meta.get("decision"))
+                except ValueError:
+                    fm_decision = {}
             created_at = _iso_to_epoch(meta.get("created_at"), now_ts)
             event_time = _iso_to_epoch(meta.get("event_time"), created_at)
             valid_from = _iso_to_epoch(meta.get("valid_from"), created_at)
@@ -128,8 +135,8 @@ def rebuild_state_from_vault_and_events(
                     id, logical_id, revision, kind, type, scope, summary, status, is_stale,
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
-                    verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                    verified_hash, integrity_status, supersedes_json, decision_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     mid,
@@ -153,6 +160,7 @@ def rebuild_state_from_vault_and_events(
                     c_hash,
                     c_hash,
                     json.dumps(supersedes, ensure_ascii=False),
+                    json.dumps(fm_decision, ensure_ascii=False),
                     created_at,
                 ),
             )
@@ -217,7 +225,8 @@ def rebuild_state_from_vault_and_events(
                     state_conn.execute(
                         "UPDATE memory_state SET status = ?, trust_level = ?, importance = ?, "
                         "pinned = ?, taint_flags_json = ?, is_stale = ?, confirm_count = ?, "
-                        "last_confirmed_at = ?, updated_at = ?, access_count = ?, last_accessed_at = ? "
+                        "last_confirmed_at = ?, updated_at = ?, access_count = ?, last_accessed_at = ?, "
+                        "decision_json = COALESCE(?, decision_json) "
                         "WHERE id = ?",
                         (
                             str(m.get("status", "active")),
@@ -231,6 +240,7 @@ def rebuild_state_from_vault_and_events(
                             int(m.get("updated_at") or now_ts),
                             int(m.get("access_count", 0)),
                             m.get("last_accessed_at"),
+                            str(m.get("decision_json")) if isinstance(m.get("decision_json"), str) else None,
                             str(mid),
                         ),
                     )
@@ -500,7 +510,7 @@ def rebuild_state_from_vault_and_events(
     archive_count = 0
     for r in state_conn.execute("SELECT * FROM memory_state").fetchall():
         mid = str(r["id"])
-        body = bodies.get(mid, "")
+        body = compose_index_body(bodies.get(mid, ""), json.loads(str(r["decision_json"] or "{}")))
         if r["status"] == "active" and r["integrity_status"] == "ok":
             emb = (
                 provider.embed(f"{r['summary']}\n{body}".strip()) if vec_loaded else None
@@ -600,6 +610,7 @@ def import_quarantined_file(
     raw_summary = str(meta.get("summary") or (body.splitlines()[0] if body.splitlines() else q_path.stem))
     kind = str(meta.get("kind") or "atom")
     atom_type = meta.get("type") or ("semantic" if kind == "atom" else None)
+    decision_raw = meta.get("decision") if kind == "decision" else None
 
     clean_summary, masked_s = sanitize_for_wal(raw_summary)
     clean_body, masked_b = sanitize_for_wal(body or raw_summary)
@@ -611,6 +622,7 @@ def import_quarantined_file(
         kind=kind,  # type: ignore[arg-type]
         atom_type=atom_type,  # type: ignore[arg-type]
         trust_level="user_direct",
+        decision=decision_raw if isinstance(decision_raw, dict) else None,
     )
     res = tx.commit_add(
         draft,

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from membridge.daemon.transactions import TransactionManager
+from membridge.decision import normalize_decision
 from membridge.models import EdgeInput, MemoryDraft
 from membridge.security.gate import (
     check_exact_noop,
@@ -28,6 +29,8 @@ class JudgeCandidate:
     importance: float = 0.5
     reason: str = "consolidated from WAL"
     edges: list[dict[str, Any]] = field(default_factory=list)
+    kind: str = "atom"  # atom | decision
+    decision: dict[str, Any] = field(default_factory=dict)
 
 
 JudgeFn = Callable[[dict[str, Any]], list[JudgeCandidate]]
@@ -108,6 +111,19 @@ def coerce_candidates(raw: Any, record: dict[str, Any], *, max_candidates: int =
             body = summary
         raw_reason = str(item.get("reason") or "consolidated from WAL")[:300]
         clean_reason, _ = sanitize_for_wal(raw_reason)
+        kind = str(item.get("kind") or "atom").strip().lower()
+        if kind not in ("atom", "decision"):
+            kind = "atom"
+        decision: dict[str, Any] = {}
+        if kind == "decision":
+            raw_decision = item.get("decision")
+            if not isinstance(raw_decision, dict):
+                kind = "atom"
+            else:
+                try:
+                    decision = normalize_decision(raw_decision)
+                except ValueError:
+                    continue
         out.append(
             JudgeCandidate(
                 action=action,
@@ -117,6 +133,8 @@ def coerce_candidates(raw: Any, record: dict[str, Any], *, max_candidates: int =
                 importance=_clamp01(item.get("importance", 0.5), 0.5),
                 reason=clean_reason[:300] or "consolidated from WAL",
                 edges=record_edges,
+                kind=kind,
+                decision=decision,
             )
         )
     if not out:
@@ -131,6 +149,15 @@ def default_heuristic_judge(record: dict[str, Any]) -> list[JudgeCandidate]:
         return []
     first_line = text.splitlines()[0].strip()
     summary = first_line[:160]
+    kind = "decision" if str(record.get("kind") or "atom") == "decision" else "atom"
+    decision: dict[str, Any] = {}
+    if kind == "decision" and isinstance(record.get("decision"), dict):
+        try:
+            decision = normalize_decision(record.get("decision"))
+        except ValueError:
+            kind, decision = "atom", {}
+    else:
+        kind = "atom"
     return [
         JudgeCandidate(
             action="ADD",
@@ -140,6 +167,8 @@ def default_heuristic_judge(record: dict[str, Any]) -> list[JudgeCandidate]:
             importance=0.5,
             reason="WAL consolidation",
             edges=_normalize_edge_dicts(record.get("edges")),
+            kind=kind,
+            decision=decision,
         )
     ]
 
@@ -420,16 +449,23 @@ class WALConsolidator:
 
             if tier == "auto" and cand.action == "ADD":
                 cand_edges = _normalize_edge_dicts(cand.edges) or record_edges
+                cand_kind = cand.kind if cand.kind in ("atom", "decision") else "atom"
+                cand_decision = cand.decision if (cand_kind == "decision" and cand.decision) else None
+                if cand_kind == "decision" and not cand_decision:
+                    cand_kind = "atom"
                 res = self.tx.commit_add(
                     MemoryDraft(
                         scope=scope,
                         summary=cand.summary,
                         body=cand.body,
+                        kind=cand_kind,  # type: ignore[arg-type]
+                        atom_type="semantic" if cand_kind == "atom" else None,
                         trust_level=trust_level,  # type: ignore[arg-type]
                         importance=cand.importance,
                         event_time=event_time,
                         valid_until=valid_until,
                         edges=_to_edge_inputs(cand_edges),
+                        decision=cand_decision,
                     ),
                     idempotency_key=idem_key,
                     source_channel="wal",
@@ -440,6 +476,10 @@ class WALConsolidator:
                 touched_scopes.add(scope)
             elif tier in ("batch_digest", "hard_hitl"):
                 cand_edges = _normalize_edge_dicts(cand.edges) or record_edges
+                cand_kind = cand.kind if cand.kind in ("atom", "decision") else "atom"
+                cand_decision = cand.decision if (cand_kind == "decision" and cand.decision) else {}
+                if cand_kind == "decision" and not cand_decision:
+                    cand_kind = "atom"
                 rev_id = enqueue_pending_revision(
                     self.tx.state_conn,
                     tier=tier,
@@ -448,6 +488,8 @@ class WALConsolidator:
                     candidate_payload={
                         "scope": scope,
                         "trust_level": trust_level,
+                        "kind": cand_kind,
+                        "decision": cand_decision,
                         "summary": cand.summary,
                         "body": cand.body,
                         "importance": cand.importance,

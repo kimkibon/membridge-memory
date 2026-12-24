@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from membridge.config import MemBridgePaths
+from membridge.decision import compose_index_body, normalize_decision, parse_decision_json
 from membridge.models import EdgeInput, MemoryDraft
 from membridge.retrieval.embeddings import EmbeddingProvider, NoOpEmbeddingProvider
 from membridge.storage.index_db import (
@@ -46,6 +47,7 @@ except ImportError:  # pragma: no cover
 
 KIND_PREFIX = {
     "atom": "mem",
+    "decision": "dec",
     "moc": "moc",
     "synthesis": "syn",
     "procedural": "skl",
@@ -218,6 +220,8 @@ class TransactionManager:
             ],
             "summary": draft.summary,
         }
+        if draft.kind == "decision" and draft.decision:
+            frontmatter["decision"] = draft.decision
         md = render_markdown(frontmatter, draft.body)
         _, content_hash = atomic_write_md(self.paths.vault_dir, rel_path, md)
         return rel_path, content_hash
@@ -246,6 +250,13 @@ class TransactionManager:
         # 저장 경계 방어: 어떤 호출자든 시크릿/컨텍스트 블록이 Vault에 원문 저장되지 않도록 정제
         draft.summary, _ = sanitize_for_wal(draft.summary)
         draft.body, _ = sanitize_for_wal(draft.body)
+        if draft.kind == "decision":
+            if not draft.decision:
+                raise ValueError("decision payload required for kind='decision'")
+            draft.decision = normalize_decision(draft.decision)
+            draft.atom_type = None
+        elif draft.decision:
+            raise ValueError("decision payload is only allowed for kind='decision'")
         draft.edges = self._validate_runtime_edges(draft.edges, base_scope=draft.scope)
         prefix = KIND_PREFIX[draft.kind]
         memory_id = f"{prefix}_{new_ulid()}"
@@ -261,8 +272,8 @@ class TransactionManager:
                     id, logical_id, revision, kind, type, scope, summary, status, is_stale,
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
-                    verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                    verified_hash, integrity_status, supersedes_json, decision_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -284,6 +295,7 @@ class TransactionManager:
                     content_hash,
                     content_hash,
                     json.dumps(draft.supersedes, ensure_ascii=False),
+                    json.dumps(draft.decision or {}, ensure_ascii=False),
                     now_ts,
                 ),
             )
@@ -317,6 +329,7 @@ class TransactionManager:
             "CREATE",
             memory_id,
             {
+                "kind": draft.kind,
                 "scope": draft.scope,
                 "status": "active",
                 "trust_level": draft.trust_level,
@@ -334,7 +347,7 @@ class TransactionManager:
             scope=draft.scope,
             is_stale=0,
             summary=draft.summary,
-            body_text=draft.body,
+            body_text=compose_index_body(draft.body, draft.decision),
             content_hash=content_hash,
             updated_at=now_ts,
             vec_loaded=self.vec_loaded,
@@ -471,6 +484,7 @@ class TransactionManager:
         next_rev = int(old["revision"]) + 1 if kind in ("moc", "procedural") else 1
         old_taint_flags = json.loads(str(old["taint_flags_json"] or "[]"))
         old_valid_from = old["valid_from"]
+        old_decision = parse_decision_json(old["decision_json"]) if kind == "decision" else None
 
         from membridge.models import EdgeInput
 
@@ -510,6 +524,7 @@ class TransactionManager:
             moc_refs=old_mocs,
             edges=carried_edges,
             taint_flags=old_taint_flags,
+            decision=old_decision,
             logical_id=logical_id,
             revision=next_rev,
         )
@@ -532,8 +547,8 @@ class TransactionManager:
                     id, logical_id, revision, kind, type, scope, summary, status, is_stale,
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
-                    verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                    verified_hash, integrity_status, supersedes_json, decision_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -556,6 +571,7 @@ class TransactionManager:
                     content_hash,
                     content_hash,
                     json.dumps([target_id]),
+                    json.dumps(old_decision or {}, ensure_ascii=False),
                     now_ts,
                 ),
             )
@@ -620,7 +636,7 @@ class TransactionManager:
             scope=str(old["scope"]),
             status="superseded",
             summary=str(old["summary"]),
-            body_text=old_body,
+            body_text=compose_index_body(old_body, old_decision),
             event_time=int(old["event_time"]),
             vec_loaded=self.vec_loaded,
         )
@@ -634,7 +650,7 @@ class TransactionManager:
             scope=str(old["scope"]),
             is_stale=0,
             summary=new_summary,
-            body_text=new_body,
+            body_text=compose_index_body(new_body, draft.decision),
             content_hash=content_hash,
             updated_at=now_ts,
             vec_loaded=self.vec_loaded,
@@ -732,13 +748,14 @@ class TransactionManager:
         old_path = self.paths.vault_dir / str(old["source_path"])
         if old_path.exists():
             _, old_body = parse_vault_markdown(old_path)
+        old_decision = parse_decision_json(old["decision_json"]) if str(old["kind"]) == "decision" else None
         move_to_archive_index(
             self.index_conn,
             memory_id=target_id,
             scope=str(old["scope"]),
             status=target_status,
             summary=str(old["summary"]),
-            body_text=old_body,
+            body_text=compose_index_body(old_body, old_decision),
             event_time=int(old["event_time"]),
             vec_loaded=self.vec_loaded,
         )
@@ -914,9 +931,11 @@ class TransactionManager:
         all_rows = self.state_conn.execute("SELECT * FROM memory_state").fetchall()
         for r in all_rows:
             body = ""
+            meta: dict[str, Any] = {}
             p = self.paths.vault_dir / str(r["source_path"])
             if p.exists():
-                _, body = parse_vault_markdown(p)
+                meta, body = parse_vault_markdown(p)
+            body = compose_index_body(body, meta.get("decision") or parse_decision_json(r["decision_json"]))
             if r["status"] == "active" and r["integrity_status"] == "ok":
                 if stats is not None:
                     stats["active"] = int(stats.get("active", 0)) + 1

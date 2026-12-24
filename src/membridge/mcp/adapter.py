@@ -8,6 +8,7 @@ from typing import Any, Optional
 from membridge.daemon.profile_renderer import get_changed_pinned_since, get_profile_version
 from membridge.daemon.core import MemBridgeDaemon
 from membridge.daemon.transactions import ConflictError, ScopeForbiddenError, new_ulid
+from membridge.decision import normalize_decision
 from membridge.models import EdgeInput
 from membridge.retrieval.search import (
     find_conflict_candidates,
@@ -289,15 +290,53 @@ class MemBridgeMCPAdapter:
         edges: Optional[list[dict[str, Any]]] = None,
         scope: Optional[str] = None,
         role: str = "agent",
+        kind: str = "atom",
+        decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """신규 기억 큐잉: 정밀 FTS 충돌 검사(force=True로 우회 가능) + 선택적 즉시 소비(flush=True로 read-your-writes 지원).
 
         role: 이 호출자를 기본 'agent'로 본다(WAL trust_level=agent_generated). 사용자의 명시적 발화를
         그대로 옮기는 경우에만 role='user'를 지정한다(user_direct 자동 커밋 경로).
+        kind: 'atom'(기본) 또는 'decision'. decision 지정 시 kind='decision'이고 decision 객체가 필수다:
+        {chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?: [..]}.
         """
         req_scope = scope or self.session.project_scope
         if req_scope not in self.session.allowed_scopes:
             raise ScopeForbiddenError(f"FORBIDDEN_SCOPE: {req_scope}")
+        raw_kind = str(kind).strip().lower()
+        if raw_kind not in ("atom", "decision"):
+            return {
+                "status": "invalid_payload",
+                "error_code": "INVALID_KIND",
+                "hint": "remember kind must be 'atom' or 'decision'",
+                "meta": self._meta(),
+            }
+        req_kind = raw_kind
+        req_decision: Optional[dict[str, Any]] = None
+        if req_kind == "decision":
+            if not isinstance(decision, dict):
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "DECISION_REQUIRED",
+                    "hint": "kind='decision' requires decision={chosen, context?, alternatives?, rationale?, revisit_if?}",
+                    "meta": self._meta(),
+                }
+            try:
+                req_decision = normalize_decision(decision)
+            except ValueError as exc:
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "INVALID_DECISION",
+                    "message": str(exc),
+                    "meta": self._meta(),
+                }
+        elif decision:
+            return {
+                "status": "invalid_payload",
+                "error_code": "DECISION_NOT_ALLOWED",
+                "hint": "Pass kind='decision' together with a decision object.",
+                "meta": self._meta(),
+            }
         wal_role = "user" if str(role).strip().lower() == "user" else "agent"
         edge_norm, edge_masked, edge_err = self._validate_edges(edges, base_scope=req_scope)
         if edge_err is not None:
@@ -332,6 +371,8 @@ class MemBridgeMCPAdapter:
             event_time=event_time,
             valid_until=valid_until,
             edges=edge_norm,
+            kind=req_kind,
+            decision=req_decision,
         )
         if flush:
             flush_rep = self._scope_filtered_flush_report(self.daemon.flush_wal())

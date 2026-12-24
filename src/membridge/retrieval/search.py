@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from membridge.daemon.transactions import ScopeForbiddenError
+from membridge.decision import parse_decision_json
 from membridge.retrieval.embeddings import EmbeddingProvider
 from membridge.security.pre_wal import escape_context_tags
 from membridge.storage.tokenizer import tokenize_ko_en
@@ -90,7 +91,7 @@ _QUERY_STOP_TOKENS = frozenset(
         "되나", "되는", "되어", "됩니", "되었", "됐나", "려면", "래서", "무엇", "뭐가",
         "뭐야", "어느", "어디", "어떤", "어떻", "없나", "없어", "있나", "있어", "인가",
         "인지", "일까", "이었", "였나", "합니", "하면", "해도", "하나", "했나", "했지",
-        "할까",
+        "할까", "언제", "다시", "하기", "기로", "할지", "될지",
     }
 )
 
@@ -273,7 +274,8 @@ def recall_index(
     now_ts = int(time.time())
     state_rows = state_conn.execute(
         f"""
-        SELECT id, kind, scope, summary, pinned, importance, COALESCE(last_confirmed_at, 0) AS last_conf
+        SELECT id, kind, scope, summary, pinned, importance, decision_json,
+               COALESCE(last_confirmed_at, 0) AS last_conf
         FROM memory_state
         WHERE id IN ({cand_ph}) AND status = 'active' AND integrity_status = 'ok'
           AND (valid_until IS NULL OR valid_until >= ?)
@@ -305,6 +307,10 @@ def recall_index(
             "summary": str(r["summary"]),
             "score": round(rrf, 6),
         }
+        if str(r["kind"]) == "decision":
+            decision = parse_decision_json(r["decision_json"])
+            if decision:
+                item["decision"] = decision
         if conflicts:
             item["conflict_with"] = conflicts
         output.append(item)
@@ -378,20 +384,25 @@ def get_memory(
             "UPDATE memory_state SET access_count = access_count + 1, last_accessed_at = ? WHERE id = ?",
             (now_ts, mid),
         )
-        results.append(
-            {
-                "id": mid,
-                "scope": str(row["scope"]),
-                "kind": str(row["kind"]),
-                "status": str(row["status"]),
-                "trust_level": str(row["trust_level"]),
-                "taint_flags": taint_flags,
-                "integrity_status": "ok",
-                "summary": str(row["summary"]),
-                "metadata": meta,
-                "body": escape_context_tags(clean_body),
-            }
-        )
+        doc: dict[str, Any] = {
+            "id": mid,
+            "scope": str(row["scope"]),
+            "kind": str(row["kind"]),
+            "status": str(row["status"]),
+            "trust_level": str(row["trust_level"]),
+            "taint_flags": taint_flags,
+            "integrity_status": "ok",
+            "summary": str(row["summary"]),
+            "metadata": meta,
+            "body": escape_context_tags(clean_body),
+        }
+        if str(row["kind"]) == "decision":
+            decision = parse_decision_json(
+                meta.get("decision") or row["decision_json"]
+            )
+            if decision:
+                doc["decision"] = decision
+        results.append(doc)
     return results
 
 

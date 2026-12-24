@@ -37,6 +37,10 @@ The earlier daemon-less `membridge-lite` draft is retired; there is one storage/
 - Purged memories leave only a tombstone row; sidecar files and edge ledger references are pruned, and cascading deletion covers vault, indexes, pending items, the WAL lines of the memory's source events (with `wal_offsets` adjusted so unconsumed lines are not re-read) and matching `judge_queue` records.
 - `profile_changes` is capped to the latest 1000 rows; boot/purge refresh the snapshot without creating archives (rotation happens only at the 1000-line threshold or rebuild).
 
+## Decision memories (kind='decision')
+
+Decisions are a first-class memory kind (state schema v5: `memory_state.kind` CHECK includes `decision`, `decision_json` column; older v4 DBs are migrated by a table-copy rebuild in `state_db._migrate_state_schema`). The payload (`src/membridge/decision.py`) is bounded and Pre-WAL masked: `chosen` (required), `context`, `alternatives[{option, why_not}]`, `rationale`, `revisit_if[]`, with the same object written to Vault frontmatter (`decisions/...`) and `memory_state.decision_json`. Structured fields are rendered into the FTS body text and returned by `recall_index` / `get_memory` as `decision`; the heuristic judge passes through `kind`/`decision` from the WAL record, the host/LLM judges may emit them as candidate fields, and pending approvals preserve kind/decision (and `external_untrusted` trust). Snapshot, rebuild-state, archive index and reindex all carry the decision payload; `scripts/eval_decisions.py` gates recall and field recovery in CI.
+
 ## Search & retrieval
 
 - Korean/English 2-gram tokenizer backed by SQLite FTS5, RRF fusion, optional vector similarity when `sqlite-vec` is available. Query tokens drop stopwords/question words and are joined as an explicit OR query so question-style prompts still recall; bm25 ranks docs matching more query terms higher.
@@ -59,4 +63,4 @@ The earlier daemon-less `membridge-lite` draft is retired; there is one storage/
 ## Distribution & CI
 
 - `src/membridge` is the single source and the only package; the former `core/` → `packages/` vendoring (`scripts/sync_core.py`, `.vendored_core_manifest.json`) and the `membridge-lite` draft distribution were removed with the single-package consolidation.
-- GitHub Actions runs compile, stdlib-only tests and tests-with-optional-deps on Linux and Windows across supported Python versions, then runs the retrieval eval gate (`scripts/eval_retrieval.py --min-recall5 0.9`), builds wheel + sdist, smoke-installs the wheel in an isolated venv, and attaches artifacts to GitHub Releases on version tags. macOS is supported by the code (same POSIX paths/UDS) but is not part of the hosted CI matrix to keep runs fast and reliable.
+- GitHub Actions runs compile, stdlib-only tests and tests-with-optional-deps on Linux and Windows across supported Python versions, then runs the retrieval and decision eval gates (`scripts/eval_retrieval.py --min-recall5 0.9`, `scripts/eval_decisions.py --min-recall5 0.9 --min-field 0.9`), builds wheel + sdist, smoke-installs the wheel in an isolated venv, and attaches artifacts to GitHub Releases on version tags. macOS is supported by the code (same POSIX paths/UDS) but is not part of the hosted CI matrix to keep runs fast and reliable.

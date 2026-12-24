@@ -32,11 +32,15 @@
 
 ## 열린 질문 (다음 게이트에서 확정)
 
-1. 결정 표현: 스키마 무변경(본문 구조화 관례) / 경량 메타 / 1급 kind 중 무엇으로 시작할지. (게이트 Q)
+1. ~~결정 표현~~ → **확정(2026-12-24, 사용자 선택 C)**: 1급 `kind='decision'` + `decision_json`(스키마 v5) + `decisions/` vault 경로. 구현은 cycle 1 참조.
 2. LLM Judge 실패 정책: 기존 heuristic 폴백 유지 vs DEFER(재처리 명령 동반).
 3. Judge가 제안하는 edges(contradicts/derived_from/depends_on) 허용 범위와 검증 규칙.
 4. ingest 커넥터와 `domain/*`/assistant 모드는 2단계 범위인지 3단계인지(현재 후보 백로그).
 5. 2단계 완료 기준의 정량 수치(골든셋 크기·recall 목표) 합의.
+
+## 구현 현황
+
+- cycle 1: `kind='decision'`이 1급 기억이 됨. 결정 필드(`chosen` 필수, `context`, `alternatives[{option, why_not}]`, `rationale`, `revisit_if[]`)는 Pre-WAL 마스킹·길이 제한(`src/membridge/decision.py`) 후 `memory_state.decision_json`과 Vault frontmatter에 저장되고 FTS 본문에 합쳐진다. `recall_index`/`get_memory`는 결정 항목에 `decision`을 함께 반환한다. 평가: `scripts/eval_decisions.py` recall@1/@5 100%, 필드 회수 25/25.
 
 ## Out of scope (2단계에서 하지 않음)
 

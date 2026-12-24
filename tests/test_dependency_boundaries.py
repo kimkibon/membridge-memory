@@ -17,6 +17,7 @@ CORE_TARGETS = [
     SRC / "daemon" / "transactions.py",
     SRC / "daemon" / "consolidator.py",
     SRC / "daemon" / "llm_judge.py",
+    SRC / "decision.py",
 ]
 
 

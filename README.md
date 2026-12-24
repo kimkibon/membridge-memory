@@ -26,6 +26,7 @@ MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기�
 - **단일 작성자 데몬**: `membridged`가 writer 락을 선획득하고 WAL을 직렬 소비. 파일 락·관리자 RPC·`--once`까지 동일 락으로 보호합니다. IPC 연결은 연결당 스레드 + 30초 유휴 타임아웃.
 - **MCP 도구 10종**: `recall_index`, `get_memory`, `remember`, `revise_memory`, `retire_memory`, `finalize_turn`, `list_pending`, `search_archive`, `list_judge_queue`, `submit_judgments`.
 - **검색**: 한국어+영문 2-gram FTS5, RRF, `contradicts` 계보 동반 반환, 스코프 사전 필터, 선택형 임베딩(`ollama`/`openai`/`gemini`). 질의는 불용어 제거 후 FTS5 OR 질의로 완화해 질문형 문장도 회수되며, `scripts/eval_retrieval.py`로 recall@k를 측정합니다(CI 게이트).
+- **결정 기억(`kind="decision"`)**: 상황·선택·버린 대안·근거·재검토 조건을 1급 `decision` kind로 저장합니다(state schema v5 `decision_json` + vault frontmatter, 구버전 DB 자동 마이그레이션). 구조화 필드가 검색 인덱스에 포함되어 "왜 이렇게 정했지 / 무엇을 버렸지" 질의가 선택·대안·재검토 조건을 함께 회수하고, `recall_index(kinds=["decision"])`로 필터링합니다. `scripts/eval_decisions.py`(결정 10 + 원자 4, 질의 16)로 recall과 필드 회수율을 CI 게이트합니다.
 - **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB(`judge.wal_rotate_bytes`)에서 회전합니다. 부팅 reconcile이 active·archive 색인을 모두 대사합니다.
 - **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다.
 - **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(로컬 Ollama 등 호환 API, 일일 토큰 예산·재시도·폴백).
@@ -84,7 +85,7 @@ membridged --home ~/.membridge
 |---|---|
 | `recall_index(query, kinds?, limit?)` | 1단계 요약 검색(RRF, `conflict_with`/`contradicts` 동반) |
 | `get_memory(ids)` | 2단계 본문 로드(읽기 시점 SHA-256 검증, 변조본 차단) |
-| `remember(content, ..., force, flush, edges, scope, role)` | 신규 기억 큐잉(WAL) 또는 즉시 반영, 충돌 시 `needs_revise`. `role="agent"`(기본) 또는 `"user"` |
+| `remember(content, ..., force, flush, edges, scope, role, kind, decision)` | 신규 기억 큐잉(WAL) 또는 즉시 반영, 충돌 시 `needs_revise`. `role="agent"`(기본) 또는 `"user"`. `kind="decision"`이면 `decision={chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?}` 필수 |
 | `revise_memory(request_id, target_id, new_summary, new_body, reason, edges?)` | 기존 기억 개정(훅 지원 시 staged, 미지원 시 승인 대기) |
 | `retire_memory(request_id, target_id, reason, target_status)` | 기억 보관/폐기 |
 | `finalize_turn(tainted?, user_utterance?, user_event_id?)` | 턴 종료 훅: staged 개정 확정 |
@@ -176,6 +177,7 @@ src/membridge/                 # 단일 패키지 소스 (storage, retrieval, se
 skills/membridge/SKILL.md      # 에이전트용 사용 프로토콜 (wheel에 포함)
 tests/                         # 단위/회귀 테스트 (unittest, stdlib-only 경로 지원)
 scripts/eval_retrieval.py      # 검색 품질 평가 하네스 (scripts/eval/ 골든셋)
+scripts/eval_decisions.py      # 결정 kind 회수·필드 회수율 평가 하네스
 docs/ARCHITECTURE.md           # 영문 아키텍처 요약
 docs/design/                   # 최신 설계 문서 (Markdown + DOCX 원본)
 .github/workflows/             # CI 및 릴리스 워크플로
@@ -189,6 +191,7 @@ pip install -e ".[dev]"          # 개발 의존성 포함
 python -m unittest discover -s tests -v
 python -m pytest tests -q
 python scripts/eval_retrieval.py --min-recall5 0.9
+python scripts/eval_decisions.py --min-recall5 0.9 --min-field 0.9
 ```
 
 로컬 배포 빌드:

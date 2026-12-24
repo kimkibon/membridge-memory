@@ -9,6 +9,7 @@ import time
 from typing import Any, Literal, Optional
 
 from membridge.config import MemBridgePaths
+from membridge.decision import normalize_decision
 from membridge.daemon.transactions import (
     ConflictError,
     ScopeForbiddenError,
@@ -139,16 +140,29 @@ def append_wal_event(
     event_time: Optional[int] = None,
     valid_until: Optional[int] = None,
     edges: Optional[list[dict[str, Any]]] = None,
+    kind: str = "atom",
+    decision: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Pre-WAL 정제/마스킹 후 ~/.membridge/wal/stm_queue.jsonl에 1줄 기록."""
     sanitized, findings = sanitize_for_wal(text)
     now_ts = int(time.time())
+    raw_kind = str(kind).strip().lower()
+    if raw_kind not in ("atom", "decision"):
+        raise ValueError(f"Unsupported kind: {kind}")
+    rec_kind = raw_kind
+    rec_decision: dict[str, Any] = {}
+    if rec_kind == "decision":
+        if not isinstance(decision, dict):
+            raise ValueError("decision payload required for kind='decision'")
+        rec_decision = normalize_decision(decision)
     record = {
         "event_id": f"evt_{new_ulid()}",
         "session_id": session_id,
         "scope": scope,
         "role": role,
         "tainted": bool(tainted),
+        "kind": rec_kind,
+        "decision": rec_decision,
         "event_time": event_time if event_time is not None else now_ts,
         "valid_until": valid_until,
         "text": sanitized,
@@ -464,17 +478,35 @@ def approve_pending_revision(
         # 승인 후에도 읽는 세션이 오염 전파되도록 신뢰등급을 보존한다(레거시 payload는 기존대로 user_direct).
         payload_trust = str(payload.get("trust_level") or "user_direct")
         approved_trust = "external_untrusted" if payload_trust == "external_untrusted" else "user_direct"
+        approved_kind = str(payload.get("kind") or "atom")
+        if approved_kind not in ("atom", "decision"):
+            approved_kind = "atom"
+        approved_decision: Optional[dict[str, Any]] = None
+        if approved_kind == "decision":
+            raw_decision = payload.get("decision")
+            if not isinstance(raw_decision, dict):
+                return {"status": "invalid_payload", "field": "decision", "revision_id": revision_id}
+            try:
+                approved_decision = normalize_decision(raw_decision)
+            except ValueError as exc:
+                return {
+                    "status": "invalid_payload",
+                    "field": "decision",
+                    "message": str(exc),
+                    "revision_id": revision_id,
+                }
         draft = MemoryDraft(
             scope=scope,
             summary=clean_sum,
             body=clean_body,
-            kind=str(payload.get("kind", "atom")),  # type: ignore[arg-type]
-            atom_type=payload.get("atom_type", "semantic"),
+            kind=approved_kind,  # type: ignore[arg-type]
+            atom_type="semantic" if approved_kind == "atom" else None,
             trust_level=approved_trust,  # type: ignore[arg-type]
             importance=importance,
             event_time=payload.get("event_time"),
             valid_until=payload.get("valid_until"),
             edges=approve_edges,
+            decision=approved_decision,
         )
         res = tx.commit_add(
             draft,

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from membridge.config import MemBridgeConfig, MemBridgePaths, load_config
+from membridge.decision import compose_index_body, parse_decision_json
 from membridge.daemon.consolidator import JudgeFn, WALConsolidator
 from membridge.daemon.llm_judge import create_llm_judge
 from membridge.daemon.profile_renderer import render_affected_profiles, render_core_profile
@@ -260,7 +261,7 @@ class MemBridgeDaemon:
         quarantine_dir = self.paths.vault_dir / "_quarantine"
         quarantine_dir.mkdir(parents=True, exist_ok=True)
 
-        for sub in ("atoms", "mocs", "synthesis", "skills"):
+        for sub in ("atoms", "decisions", "mocs", "synthesis", "skills"):
             sub_dir = self.paths.vault_dir / sub
             if not sub_dir.exists():
                 continue
@@ -304,7 +305,12 @@ class MemBridgeDaemon:
                 p = self.paths.vault_dir / str(row["source_path"])
                 body = ""
                 if p.exists():
-                    _, body = parse_vault_markdown(p)
+                    meta, body = parse_vault_markdown(p)
+                    body = compose_index_body(
+                        body, meta.get("decision") or parse_decision_json(row["decision_json"])
+                    )
+                else:
+                    body = compose_index_body("", parse_decision_json(row["decision_json"]))
                 emb = (
                     self.embedding_provider.embed(f"{row['summary']}\n{body}".strip())
                     if self.tx.vec_loaded
@@ -331,7 +337,7 @@ class MemBridgeDaemon:
         archive_state = {
             str(r["id"]): r
             for r in self.state_conn.execute(
-                "SELECT id, scope, status, summary, source_path, event_time FROM memory_state "
+                "SELECT id, scope, status, summary, source_path, event_time, decision_json FROM memory_state "
                 "WHERE status IN ('superseded', 'expired', 'archived')"
             ).fetchall()
         }
@@ -353,8 +359,12 @@ class MemBridgeDaemon:
             row = archive_state[aid]
             p = self.paths.vault_dir / str(row["source_path"])
             body = ""
+            meta: dict[str, Any] = {}
             if p.exists():
-                _, body = parse_vault_markdown(p)
+                meta, body = parse_vault_markdown(p)
+            body = compose_index_body(
+                body, meta.get("decision") or parse_decision_json(row["decision_json"])
+            )
             move_to_archive_index(
                 self.tx.index_conn,
                 memory_id=aid,

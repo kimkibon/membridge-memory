@@ -27,10 +27,15 @@ JUDGE_SYSTEM_PROMPT = (
     "You are a memory consolidation judge. Given one WAL record, decide what durable memory "
     "to store. Reply with strict JSON only, using this shape: "
     '{"candidates":[{"action":"ADD|NOOP|DEFER","summary":"...","body":"...",'
-    '"confidence":0.0-1.0,"importance":0.0-1.0,"reason":"..."}]}. '
-    "Use ADD for durable facts/preferences/decisions (summary <= 160 chars, body is full text, "
-    "preserve the user's language), NOOP for small talk or duplicates, DEFER if unsure. "
-    "Never invent facts or include secrets."
+    '"confidence":0.0-1.0,"importance":0.0-1.0,"reason":"...","kind":"atom|decision",'
+    '"decision":{"context":"...","chosen":"...",'
+    '"alternatives":[{"option":"...","why_not":"..."}],'
+    '"rationale":"...","revisit_if":["..."]}}]}. '
+    "Use kind='decision' with a decision object when the record captures a decision (situation, "
+    "chosen option, rejected alternatives, rationale/trade-offs, revisit conditions); else "
+    "kind='atom'. Use ADD for durable facts/preferences/decisions (summary <= 160 chars, body "
+    "is full text, preserve the user's language), NOOP for small talk or duplicates, DEFER if "
+    "unsure. Never invent facts or include secrets."
 )
 
 

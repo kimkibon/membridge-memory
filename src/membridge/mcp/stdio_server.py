@@ -95,6 +95,8 @@ def create_mcp_server(
         edges: Optional[list[dict[str, Any]]] = None,
         scope: Optional[str] = None,
         role: str = "agent",
+        kind: str = "atom",
+        decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """신규 기억 큐잉 (충돌 시 needs_revise 반환; 독립 사실이면 force=True; 즉시 반영/조회는 flush=True).
 
@@ -102,6 +104,8 @@ def create_mcp_server(
         scope: 생략 시 project/<project_id>. 'global/user' 등 세션 허용 스코프 지정 가능.
         role: 기본 'agent'(=agent_generated, 휴리스틱 모드에서는 승인 대기). 사용자의 명시적 발화를
         그대로 전달할 때만 'user'를 지정한다(=user_direct, 자동 커밋 가능).
+        kind='decision' + decision={chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?}:
+        1급 결정 기억으로 저장(구조화 필드가 검색 인덱스에 포함되고 recall_index/get_memory가 decision을 반환).
         """
         return call(
             "remember",
@@ -114,6 +118,8 @@ def create_mcp_server(
                 "edges": edges or [],
                 "scope": scope,
                 "role": role,
+                "kind": kind,
+                "decision": decision,
             },
         )
 

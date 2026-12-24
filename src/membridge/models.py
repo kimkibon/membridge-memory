@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 
-KindType = Literal["atom", "moc", "synthesis", "procedural"]
+KindType = Literal["atom", "decision", "moc", "synthesis", "procedural"]
 AtomType = Literal["semantic", "episodic"]
 TrustLevel = Literal[
     "user_direct",
@@ -38,5 +38,6 @@ class MemoryDraft:
     moc_refs: list[str] = field(default_factory=list)
     edges: list[EdgeInput] = field(default_factory=list)
     taint_flags: list[str] = field(default_factory=list)
+    decision: Optional[dict[str, Any]] = None
     logical_id: Optional[str] = None
     revision: int = 1

@@ -323,6 +323,8 @@ class MemBridgeIPCServer:
                 edges=params.get("edges"),
                 scope=params.get("scope"),
                 role=str(params.get("role", "agent")),
+                kind=str(params.get("kind", "atom")),
+                decision=params.get("decision"),
             )
         if method == "revise_memory":
             return adapter.tool_revise_memory(

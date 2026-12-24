@@ -8,28 +8,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-STATE_SCHEMA_VERSION = 4
+STATE_SCHEMA_VERSION = 5
 PROFILE_CHANGES_MAX_ROWS = 1000
 
-STATE_DDL = """
-CREATE TABLE IF NOT EXISTS daemon_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-
-INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('profile_version', '0');
-
-CREATE TABLE IF NOT EXISTS profile_changes (
-    version INTEGER PRIMARY KEY AUTOINCREMENT,
-    memory_id TEXT NOT NULL,
-    changed_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS memory_state (
+MEMORY_STATE_COLUMNS = """(
     id TEXT PRIMARY KEY,
     logical_id TEXT NOT NULL,
     revision INTEGER NOT NULL DEFAULT 1,
-    kind TEXT NOT NULL CHECK(kind IN ('atom', 'moc', 'synthesis', 'procedural')),
+    kind TEXT NOT NULL CHECK(kind IN ('atom', 'decision', 'moc', 'synthesis', 'procedural')),
     type TEXT,
     scope TEXT NOT NULL,
     summary TEXT NOT NULL,
@@ -58,8 +44,64 @@ CREATE TABLE IF NOT EXISTS memory_state (
         'ok', 'hash_mismatch', 'missing_file', 'parse_error'
     )),
     supersedes_json TEXT NOT NULL DEFAULT '[]',
+    decision_json TEXT NOT NULL DEFAULT '{}',
     updated_at INTEGER NOT NULL
+)"""
+
+MEMORY_STATE_COLUMN_ORDER = [
+    "id",
+    "logical_id",
+    "revision",
+    "kind",
+    "type",
+    "scope",
+    "summary",
+    "status",
+    "is_stale",
+    "trust_level",
+    "taint_flags_json",
+    "pinned",
+    "importance",
+    "access_count",
+    "confirm_count",
+    "created_at",
+    "event_time",
+    "valid_from",
+    "valid_until",
+    "last_accessed_at",
+    "last_confirmed_at",
+    "source_path",
+    "content_hash",
+    "verified_hash",
+    "integrity_status",
+    "supersedes_json",
+    "decision_json",
+    "updated_at",
+]
+
+
+def memory_state_ddl(table_name: str = "memory_state") -> str:
+    return f"CREATE TABLE IF NOT EXISTS {table_name} {MEMORY_STATE_COLUMNS};"
+
+
+STATE_DDL = (
+    """
+CREATE TABLE IF NOT EXISTS daemon_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
+
+INSERT OR IGNORE INTO daemon_meta(key, value) VALUES ('profile_version', '0');
+
+CREATE TABLE IF NOT EXISTS profile_changes (
+    version INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+
+"""
+    + memory_state_ddl()
+    + """
 
 CREATE INDEX IF NOT EXISTS idx_state_scope_status ON memory_state(scope, status, kind, is_stale);
 CREATE INDEX IF NOT EXISTS idx_state_logical_rev ON memory_state(logical_id, revision DESC);
@@ -168,6 +210,7 @@ CREATE TABLE IF NOT EXISTS judge_queue (
     enqueued_at INTEGER NOT NULL
 );
 """
+)
 
 
 def connect_state_db(db_path: Path) -> sqlite3.Connection:
@@ -181,6 +224,8 @@ def connect_state_db(db_path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA secure_delete = ON;")
     conn.executescript(STATE_DDL)
     _migrate_state_schema(conn)
+    # 마이그레이션 테이블 재구성으로 사라진 인덱스를 복구한다(전부 IF NOT EXISTS).
+    conn.executescript(STATE_DDL)
     conn.execute(f"PRAGMA user_version = {STATE_SCHEMA_VERSION};")
     return conn
 
@@ -206,6 +251,44 @@ def _migrate_state_schema(conn: sqlite3.Connection) -> None:
             """
         )
         conn.execute("DROP TABLE pending_revisions_legacy")
+
+    # v0.12(state v5): kind='decision' + decision_json 컬럼. CHECK 제약 변경은 SQLite에서
+    # ALTER가 불가하므로 memory_state를 새 테이블로 복사·교체한다(FK 자식 테이블은 이름으로 참조).
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'memory_state'"
+    ).fetchone()
+    if row is None:
+        return
+    table_sql = str(row[0] or "")
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memory_state)").fetchall()}
+    if "'decision'" in table_sql and "decision_json" in cols:
+        return
+
+    select_exprs: list[str] = []
+    for col in MEMORY_STATE_COLUMN_ORDER:
+        if col in cols:
+            select_exprs.append(col)
+        elif col == "decision_json":
+            select_exprs.append("'{}'")
+        else:
+            select_exprs.append("NULL")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DROP TABLE IF EXISTS memory_state_v5")
+        conn.execute(memory_state_ddl("memory_state_v5"))
+        conn.execute(
+            f"INSERT INTO memory_state_v5({','.join(MEMORY_STATE_COLUMN_ORDER)}) "
+            f"SELECT {','.join(select_exprs)} FROM memory_state"
+        )
+        conn.execute("DROP TABLE memory_state")
+        conn.execute("ALTER TABLE memory_state_v5 RENAME TO memory_state")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        conn.execute("PRAGMA foreign_keys = ON")
+        raise
+    conn.execute("PRAGMA foreign_keys = ON")
 
 
 def canonical_json(obj: Any) -> str:
