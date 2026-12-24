@@ -241,6 +241,8 @@ class MemBridgeIPCServer:
         if method == "verify":
             return self.daemon.verify_vault()
         if method == "flush_wal":
+            if bool(params.get("retry_deferred", False)):
+                return self.daemon.retry_deferred(limit=int(params.get("limit", 50)))
             return self.daemon.flush_wal()
         if method == "run_gc":
             return self.daemon.run_gc_all_scopes()

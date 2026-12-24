@@ -431,7 +431,12 @@ class TestStateSchemaV4Migration(unittest.TestCase):
                 cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(memory_state)").fetchall()}
                 self.assertIn("decision_json", cols)
                 ver = conn.execute("PRAGMA user_version").fetchone()[0]
-                self.assertEqual(ver, 5)
+                self.assertEqual(ver, 6)
+                tables = {
+                    str(r["name"])
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                self.assertIn("deferred_judge", tables)
                 row = conn.execute(
                     "SELECT summary, kind, decision_json FROM memory_state WHERE id = 'mem_OLD1'"
                 ).fetchone()

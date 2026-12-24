@@ -50,6 +50,8 @@ def _new_report() -> dict[str, Any]:
         "judge_enqueued": 0,
         "corrupt_lines": 0,
         "wal_rotated": False,
+        "deferred_queue_added": 0,
+        "deferred_remaining": 0,
     }
 
 
@@ -214,7 +216,7 @@ class WALConsolidator:
             (self.STREAM_NAME, event_id, byte_offset, now_ts),
         )
 
-    def _mark_deferred(self, event_id: str, record: dict[str, Any]) -> None:
+    def _mark_deferred(self, event_id: str, record: dict[str, Any], error: str = "") -> None:
         now_ts = int(time.time())
         session_id = str(record.get("session_id", "")) or None
         self.tx.state_conn.execute(
@@ -226,6 +228,36 @@ class WALConsolidator:
             """,
             (f"{event_id}:defer", session_id, event_id, now_ts),
         )
+        self._store_deferred(event_id, record, error)
+
+    def _store_deferred(self, event_id: str, record: dict[str, Any], error: str) -> None:
+        """cycle 2: 보류된 원문 레코드를 재판정 대기열(deferred_judge)에 보존한다(WAL 회전과 무관)."""
+        if not event_id or not isinstance(record, dict):
+            return
+        now_ts = int(time.time())
+        self.tx.state_conn.execute(
+            """
+            INSERT INTO deferred_judge(event_id, record_json, attempts, last_error, deferred_at, updated_at)
+            VALUES (?, ?, 0, ?, ?, ?)
+            ON CONFLICT(event_id) DO UPDATE SET
+                record_json = excluded.record_json,
+                last_error = excluded.last_error,
+                updated_at = excluded.updated_at
+            """,
+            (event_id, json.dumps(record, ensure_ascii=False), (error or "")[:300], now_ts, now_ts),
+        )
+
+    def _bump_deferred(self, event_id: str, error: str) -> None:
+        now_ts = int(time.time())
+        self.tx.state_conn.execute(
+            "UPDATE deferred_judge SET attempts = attempts + 1, last_error = ?, updated_at = ? "
+            "WHERE event_id = ?",
+            ((error or "")[:300], now_ts, event_id),
+        )
+
+    def deferred_count(self) -> int:
+        row = self.tx.state_conn.execute("SELECT COUNT(*) AS c FROM deferred_judge").fetchone()
+        return int(row["c"]) if row is not None else 0
 
     def _quarantine_corrupt_line(
         self, wal_file: Path, line_str: str, raw_line: bytes, next_offset: int
@@ -267,6 +299,7 @@ class WALConsolidator:
         wal_file = self.tx.paths.wal_dir / "stm_queue.jsonl"
         report: dict[str, Any] = _new_report()
         if not wal_file.exists():
+            report["deferred_remaining"] = self.deferred_count()
             return report
 
         file_size = wal_file.stat().st_size
@@ -321,24 +354,84 @@ class WALConsolidator:
 
                 try:
                     candidates = self.judge_fn(record)
-                except Exception:
-                    self._mark_deferred(event_id, record)
+                except Exception as exc:
+                    # cycle 2: 실패/예산 초과 → 원문을 deferred_judge에 보존하고 DEFER 원장 기록
+                    self._mark_deferred(event_id, record, f"JUDGE_ERROR: {type(exc).__name__}")
                     report["deferred"] += 1
+                    report["deferred_queue_added"] += 1
+                    offset = new_offset
+                    self._save_offset(last_event_id, offset)
+                    continue
+
+                if (not candidates) or all(c.action == "DEFER" for c in candidates):
+                    self._mark_deferred(event_id, record, "JUDGE_DEFERRED")
+                    report["deferred"] += 1
+                    report["deferred_queue_added"] += 1
                     offset = new_offset
                     self._save_offset(last_event_id, offset)
                     continue
 
                 try:
                     self._apply_candidates(record, candidates, report, touched_scopes)
-                except Exception:
+                except Exception as exc:
                     # 후보 적용 중 예외(손상 필드 등)도 줄 단위로 격리해 뒤 이벤트가 계속 처리되게 한다.
-                    self._mark_deferred(event_id, record)
+                    self._mark_deferred(event_id, record, f"APPLY_FAILED: {type(exc).__name__}")
                     report["deferred"] += 1
+                    report["deferred_queue_added"] += 1
                 offset = new_offset
                 self._save_offset(last_event_id, offset)
 
         report["touched_scopes"] = sorted(touched_scopes)
         report["wal_rotated"] = self._maybe_rotate_wal(wal_file, offset, last_event_id)
+        report["deferred_remaining"] = self.deferred_count()
+        return report
+
+    def retry_deferred(self, *, limit: int = 50) -> dict[str, Any]:
+        """deferred_judge에 보류된 레코드를 현재 Judge로 재판정한다(성공 시 대기열/마커 제거)."""
+        report: dict[str, Any] = _new_report()
+        touched_scopes: set[str] = set()
+        rows = self.tx.state_conn.execute(
+            "SELECT event_id, record_json FROM deferred_judge ORDER BY deferred_at ASC, event_id ASC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        for row in rows:
+            event_id = str(row["event_id"])
+            try:
+                record = json.loads(str(row["record_json"]))
+                if not isinstance(record, dict):
+                    raise ValueError("not an object")
+            except Exception:
+                self._bump_deferred(event_id, "DEFERRED_RECORD_CORRUPT")
+                report["deferred"] += 1
+                continue
+            report["processed_events"] += 1
+            if self.host_deferred:
+                self._enqueue_for_host_judge(record, event_id)
+                self.tx.state_conn.execute("DELETE FROM deferred_judge WHERE event_id = ?", (event_id,))
+                report["judge_enqueued"] = int(report.get("judge_enqueued", 0)) + 1
+                continue
+            try:
+                candidates = self.judge_fn(record)
+            except Exception as exc:
+                self._bump_deferred(event_id, f"JUDGE_ERROR: {type(exc).__name__}")
+                report["deferred"] += 1
+                continue
+            if (not candidates) or all(c.action == "DEFER" for c in candidates):
+                self._bump_deferred(event_id, "JUDGE_DEFERRED")
+                report["deferred"] += 1
+                continue
+            try:
+                self._apply_candidates(record, candidates, report, touched_scopes)
+            except Exception as exc:
+                self._bump_deferred(event_id, f"APPLY_FAILED: {type(exc).__name__}")
+                report["deferred"] += 1
+                continue
+            self.tx.state_conn.execute("DELETE FROM deferred_judge WHERE event_id = ?", (event_id,))
+            self.tx.state_conn.execute(
+                "DELETE FROM wal_commits WHERE idempotency_key = ?", (f"{event_id}:defer",)
+            )
+        report["touched_scopes"] = sorted(touched_scopes)
+        report["deferred_remaining"] = self.deferred_count()
         return report
 
     def _maybe_rotate_wal(self, wal_file: Path, offset: int, last_event_id: str) -> bool:
@@ -516,6 +609,14 @@ class WALConsolidator:
         candidates = coerce_candidates(candidates_raw, record)
         report = _new_report()
         report["processed_events"] = 1
+        if (not candidates) or all(c.action == "DEFER" for c in candidates):
+            # cycle 2: 에이전트가 DEFER로 제출한 레코드도 원문을 보존(deferred_judge)한다
+            self._mark_deferred(event_id, record, "JUDGE_DEFERRED")
+            report["deferred"] += 1
+            report["deferred_queue_added"] += 1
+            self.tx.state_conn.execute("DELETE FROM judge_queue WHERE event_id = ?", (event_id,))
+            report["touched_scopes"] = []
+            return {"status": "deferred", "event_id": event_id, "report": report}
         touched: set[str] = set()
         self._apply_candidates(record, candidates, report, touched)
         self.tx.state_conn.execute("DELETE FROM judge_queue WHERE event_id = ?", (event_id,))

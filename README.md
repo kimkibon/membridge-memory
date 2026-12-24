@@ -29,7 +29,7 @@ MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기�
 - **결정 기억(`kind="decision"`)**: 상황·선택·버린 대안·근거·재검토 조건을 1급 `decision` kind로 저장합니다(state schema v5 `decision_json` + vault frontmatter, 구버전 DB 자동 마이그레이션). 구조화 필드가 검색 인덱스에 포함되어 "왜 이렇게 정했지 / 무엇을 버렸지" 질의가 선택·대안·재검토 조건을 함께 회수하고, `recall_index(kinds=["decision"])`로 필터링합니다. `scripts/eval_decisions.py`(결정 10 + 원자 4, 질의 16)로 recall과 필드 회수율을 CI 게이트합니다.
 - **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB(`judge.wal_rotate_bytes`)에서 회전합니다. 부팅 reconcile이 active·archive 색인을 모두 대사합니다.
 - **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다.
-- **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(로컬 Ollama 등 호환 API, 일일 토큰 예산·재시도·폴백).
+- **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(OpenAI 호환 API, `provider: openai_compatible|ollama|openai|gemini`, 관련 기억 top-5 컨텍스트 동봉, 일일 토큰 예산·타임아웃·지수 백오프 재시도). **실패 정책(DEFER)**: 예산 초과·호출 실패·깨진 출력은 저품질 `heuristic` 요약을 커밋하지 않고 원문을 `deferred_judge` 대기열에 보존하며(state schema v6, WAL 회전과 무관), `membridge flush-wal --retry-deferred [--limit N]`로 재판정합니다. `meta.judge_deferred_count`로 노출됩니다.
 - **임베딩 모델 변경 감지**: 인덱스에 모델/차원 지문을 저장하고 불일치 시 `reindex_required`로 알리며, `membridge reindex`로 블루-그린 재색인합니다.
 
 ## 요구 사항
@@ -117,7 +117,8 @@ embedding:
   base_url: "http://127.0.0.1:11434"
   api_key_env: ""
 judge:
-  mode: "heuristic"         # heuristic | host | openai_compatible
+  mode: "heuristic"         # heuristic | host | openai_compatible (ollama|openai|gemini 별칭 허용)
+  provider: "openai_compatible"   # openai_compatible | ollama | openai | gemini
   daily_token_limit: 500000
   timeout_seconds: 30
   max_retries: 2
@@ -136,7 +137,14 @@ gc:
 
 - **`heuristic` (기본)**: 외부 호출 없이 결정론적 규칙으로 WAL 레코드를 기억 후보로 변환합니다.
 - **`host` (에이전트 위임, 권장)**: 데몬은 휴리스틱 판정을 하지 않고 원문 레코드를 `judge_queue`에 쌓습니다. 에이전트는 `meta.judge_mode == "host"`와 `meta.judge_pending_count > 0`을 보고 `list_judge_queue` → (자기 모델로 판단) → `submit_judgments`를 호출합니다. MemBridge에는 API 키가 필요 없고, 판정 결과는 원래 신뢰/오염 정책(`hard_hitl` 등)을 그대로 따릅니다.
-- **`openai_compatible`**: `base_url`의 `/chat/completions`를 호출합니다(로컬 Ollama의 `/v1`, vLLM, OpenAI 호환 서버 등). `daily_token_limit`을 날짜별로 누적하고, 타임아웃·재시도·파싱 실패·예산 초과 시 `heuristic`으로 폴백합니다. 외부 전송 전 시크릿을 다시 마스킹합니다.
+- **`openai_compatible`**: OpenAI 호환 `/chat/completions`를 호출합니다. `judge.provider`로 기본 엔드포인트와 API 키 환경변수를 고릅니다: `openai_compatible`은 설정값 그대로, `ollama`는 `http://127.0.0.1:11434/v1`(키 없음), `openai`는 `https://api.openai.com/v1`(`OPENAI_API_KEY`), `gemini`는 `https://generativelanguage.googleapis.com/v1beta/openai`(`GEMINI_API_KEY`). `mode`에 `ollama|openai|gemini`를 직접 적어도 같은 경로로 동작합니다. 판정 프롬프트에는 같은 스코프(+`global/user`)의 관련 활성 기억 top-5(마스킹)가 `related` 컨텍스트로 함께 전송되고, 외부 전송 전 시크릿을 다시 마스킹합니다.
+- **실패 정책(DEFER, cycle 2)**: 일일 토큰 예산 초과, 타임아웃/HTTP 실패(`max_retries` 지수 백오프 재시도 후), 깨진 JSON·검증 실패한 결정 후보는 `heuristic` 폴백으로 커밋하지 않고 `JudgeDeferError`를 올려 원문을 `state.db`의 `deferred_judge` 대기열에 보존합니다(WAL 회전 후에도 원문 유지, `judge_queue`에 넣지 않음). 이 상태는 `meta.judge_deferred_count`, `verify`/`reconcile`의 `deferred_judge_count`로 보입니다. 엔드포인트·예산이 복구되면 재판정합니다:
+
+```bash
+membridge --home ~/.membridge flush-wal --retry-deferred --limit 50
+```
+
+성공한 재판정은 대기열 행과 `DEFER` 원장 마커를 지우고, 실패는 `attempts`/`last_error`만 갱신합니다. `host` 모드에서 에이전트가 `DEFER`로 제출한 레코드도 같은 대기열에 보존되며, 재판정 시 `judge_queue`로 다시 올라갑니다.
 
 ## 임베딩과 `reindex`
 
@@ -155,7 +163,7 @@ membridge --home ~/.membridge reindex
 
 - Pre-WAL 마스킹은 알려진 패턴·고엔트로피 규칙 기반이며 짧은 평문 시크릿은 탐지하지 못합니다.
 - `admin.token`/`membridged.token`은 같은 OS 사용자가 읽을 수 있으므로 사고·우회 방지용 방어층입니다(OS 계정 격리 수준의 보안은 아님).
-- `openai_compatible` Judge는 선택한 서버로 마스킹된 기억 텍스트를 전송합니다. 외부 전송을 원하지 않으면 `heuristic` 또는 `host`를 사용하세요.
+- `openai_compatible` Judge는 선택한 서버로 마스킹된 기억 텍스트와 관련 기억 top-5(마스킹)를 전송합니다. 외부 전송을 원하지 않으면 `heuristic` 또는 `host`를 사용하세요.
 - `remember` 기본값은 `agent_generated`이며 휴리스틱 Judge에서는 `batch_digest` 승인 대기로 남습니다. 자동 커밋이 필요하면 사용자 발화에 한해 `role="user"`를 명시하거나 host Judge에서 신뢰도를 판정하세요.
 - 거버넌스 메타(Vault frontmatter의 `trust_level`/`importance`/`taint_flags`)는 작성 시점 스냅샷입니다. 이후 바뀌는 `pinned`/`status`는 state events·스냅샷·tombstone 사이드카가 원천이므로, 이벤트 아카이브까지 모두 삭제하면 핀 상태는 복원되지 않습니다.
 - `git.auto_commit_on_session_end`는 아직 실행기가 연결되지 않은 예약 설정입니다.
@@ -178,6 +186,7 @@ skills/membridge/SKILL.md      # 에이전트용 사용 프로토콜 (wheel에 �
 tests/                         # 단위/회귀 테스트 (unittest, stdlib-only 경로 지원)
 scripts/eval_retrieval.py      # 검색 품질 평가 하네스 (scripts/eval/ 골든셋)
 scripts/eval_decisions.py      # 결정 kind 회수·필드 회수율 평가 하네스
+scripts/eval_judge.py          # LLM Judge 추출 파이프라인 평가(스크립트 mock LLM)
 docs/ARCHITECTURE.md           # 영문 아키텍처 요약
 docs/design/                   # 최신 설계 문서 (Markdown + DOCX 원본)
 .github/workflows/             # CI 및 릴리스 워크플로
@@ -192,6 +201,7 @@ python -m unittest discover -s tests -v
 python -m pytest tests -q
 python scripts/eval_retrieval.py --min-recall5 0.9
 python scripts/eval_decisions.py --min-recall5 0.9 --min-field 0.9
+python scripts/eval_judge.py --min-accuracy 0.9 --min-field 0.9
 ```
 
 로컬 배포 빌드:

@@ -35,10 +35,10 @@ You are connected to the local `membridged` single-writer daemon via the `membri
    - When `meta.judge_pending_count > 0`, call `list_judge_queue(limit=10)` and judge the returned WAL records yourself (using your own model/reasoning):
      - `ADD` for durable facts, preferences, decisions, or procedures. `summary` is ≤160 chars, `body` is the full cleaned text (preserve the user's language), `importance`/`confidence` are 0.0–1.0. For decisions include `"kind": "decision"` with `"decision": {chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?}` (an invalid decision candidate is rejected; omitting `kind` stores an atom).
      - `NOOP` for small talk, transient chatter, or exact duplicates.
-     - `DEFER` when unsure; the record stays unprocessed for later judgment.
+     - `DEFER` when unsure; the raw record is parked in the deferred queue (not committed) for later re-judgment.
    - Submit decisions with `submit_judgments(items=[{"event_id": ..., "candidates": [...]}])` (max 20 events, max 5 candidates each). Do not invent facts or add secrets. The server preserves original WAL edges, trust level, and taint rules; `hard_hitl` approvals still require the user's out-of-band CLI approval.
    - `list_judge_queue` only returns records in your session scopes; never attempt to submit another scope's event.
 9. **Embedding reindex signal (`meta.reindex_required == true`):**
    - The configured embedding model/dim no longer matches the index fingerprint (or `verify`/boot report shows `reindex_required: true`). Search completeness may be degraded.
    - Tell the user to stop `membridged` and run `membridge --home <home> reindex --dry-run` then `membridge --home <home> reindex`. Do not repeat the warning every turn once the user has been informed; do not attempt to edit `index.db` yourself.
-10. **Operational meta fields:** every response includes `meta.session_tainted`, `meta.reindex_required`, `meta.judge_mode`, and `meta.judge_pending_count` in addition to profile sync fields.
+10. **Operational meta fields:** every response includes `meta.session_tainted`, `meta.reindex_required`, `meta.judge_mode`, `meta.judge_pending_count`, and `meta.judge_deferred_count` in addition to profile sync fields. If `meta.judge_deferred_count > 0` (the LLM judge parked records after failures, budget exhaustion, invalid output, or a `DEFER`), tell the user to run `membridge --home <home> flush-wal --retry-deferred` once the judge endpoint/budget is back; do not re-submit parked records or edit state yourself.

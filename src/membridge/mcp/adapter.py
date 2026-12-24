@@ -92,6 +92,9 @@ class MemBridgeMCPAdapter:
             "judge_pending_count": int(self.daemon.judge_queue_count())
             if hasattr(self.daemon, "judge_queue_count")
             else 0,
+            "judge_deferred_count": int(self.daemon.deferred_judge_count())
+            if hasattr(self.daemon, "deferred_judge_count")
+            else 0,
         }
 
     def _scope_filtered_flush_report(self, flush_rep: dict[str, Any]) -> dict[str, Any]:

@@ -19,7 +19,8 @@ gc:
   protect_importance_threshold: 0.8
   interval_seconds: 300
 judge:
-  mode: "heuristic"          # heuristic | host | openai_compatible
+  mode: "heuristic"          # heuristic | host | openai_compatible (ollama/openai/gemini 별칭 허용)
+  provider: "openai_compatible"   # openai_compatible | ollama | openai | gemini (OpenAI 호환 엔드포인트)
   daily_token_limit: 500000
   timeout_seconds: 30
   max_retries: 2

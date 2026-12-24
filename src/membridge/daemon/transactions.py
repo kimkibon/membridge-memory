@@ -877,6 +877,10 @@ class TransactionManager:
                 purged_artifacts.append(f"wal/stm_queue.jsonl({wal_scrub['wal_lines_removed']} lines)")
             if wal_scrub.get("judge_rows_removed"):
                 purged_artifacts.append(f"state.db:judge_queue({wal_scrub['judge_rows_removed']} rows)")
+            if wal_scrub.get("deferred_rows_removed"):
+                purged_artifacts.append(
+                    f"state.db:deferred_judge({wal_scrub['deferred_rows_removed']} rows)"
+                )
         except OSError as exc:
             purge_warnings.append(f"WAL_SCRUB_FAILED: {exc}")
 

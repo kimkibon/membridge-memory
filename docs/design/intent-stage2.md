@@ -33,14 +33,15 @@
 ## 열린 질문 (다음 게이트에서 확정)
 
 1. ~~결정 표현~~ → **확정(2026-12-24, 사용자 선택 C)**: 1급 `kind='decision'` + `decision_json`(스키마 v5) + `decisions/` vault 경로. 구현은 cycle 1 참조.
-2. LLM Judge 실패 정책: 기존 heuristic 폴백 유지 vs DEFER(재처리 명령 동반).
-3. Judge가 제안하는 edges(contradicts/derived_from/depends_on) 허용 범위와 검증 규칙.
+2. ~~LLM Judge 실패 정책~~ → **확정(2026-12-24, 사용자 선택 A)**: 예산 초과·호출 실패·깨진 출력은 DEFER — 원문을 `deferred_judge`(스키마 v6)에 보존하고 `flush-wal --retry-deferred`로 재판정. heuristic 폴백은 `mode=heuristic`에서만. 구현은 cycle 2 참조.
+3. Judge가 제안하는 edges(contradicts/derived_from/depends_on) 허용 범위와 검증 규칙 — cycle 2에서 **record-only 유지**로 결정(LLM 제안 edges는 계속 무시). 재검토 시 별도 사이클.
 4. ingest 커넥터와 `domain/*`/assistant 모드는 2단계 범위인지 3단계인지(현재 후보 백로그).
 5. 2단계 완료 기준의 정량 수치(골든셋 크기·recall 목표) 합의.
 
 ## 구현 현황
 
 - cycle 1: `kind='decision'`이 1급 기억이 됨. 결정 필드(`chosen` 필수, `context`, `alternatives[{option, why_not}]`, `rationale`, `revisit_if[]`)는 Pre-WAL 마스킹·길이 제한(`src/membridge/decision.py`) 후 `memory_state.decision_json`과 Vault frontmatter에 저장되고 FTS 본문에 합쳐진다. `recall_index`/`get_memory`는 결정 항목에 `decision`을 함께 반환한다. 평가: `scripts/eval_decisions.py` recall@1/@5 100%, 필드 회수 25/25.
+- cycle 2: LLM Judge v2 — `provider`(openai_compatible/ollama/openai/gemini, `mode` 별칭 포함) 기본 엔드포인트·키 환경변수, 판정 프롬프트에 같은 스코프+`global/user` 관련 기억 top-5 마스킹 컨텍스트, 지수 백오프 재시도. 실패 정책 A: `JudgeDeferError` → `deferred_judge`(스키마 v6)에 원문 보존(WAL 회전 무관) → `membridge flush-wal --retry-deferred [--limit N]`(CLI/IPC) 재판정. host 모드 `DEFER` 제출도 같은 대기열 보존 후 재판정 시 `judge_queue`로 복귀. `meta.judge_deferred_count`·verify/reconcile 리포트에 노출. 평가: `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100%(committed 5/5, deferred 3/3), 필드 12/12.
 
 ## Out of scope (2단계에서 하지 않음)
 

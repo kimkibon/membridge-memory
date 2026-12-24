@@ -67,7 +67,10 @@ class MemBridgeDaemon:
 
         # v0.11: Judge 모드 결정 — heuristic(기본) | host(에이전트 위임) | openai_compatible
         configured_mode = str(self.config.judge.mode).strip().lower()
-        if configured_mode not in ("heuristic", "host", "openai_compatible"):
+        if configured_mode in ("ollama", "openai", "gemini"):
+            # provider 별칭 모드: openai_compatible 경로로 처리(provider는 create_llm_judge가 해석)
+            configured_mode = "openai_compatible"
+        elif configured_mode not in ("heuristic", "host", "openai_compatible"):
             configured_mode = "heuristic"
         wal_kw = {"wal_rotate_bytes": self.config.judge.wal_rotate_bytes}
         if judge_fn is not None:
@@ -77,7 +80,9 @@ class MemBridgeDaemon:
             self.judge_mode = "host"
             self.consolidator = WALConsolidator(self.tx, host_deferred=True, **wal_kw)
         elif configured_mode == "openai_compatible":
-            llm = create_llm_judge(self.config.judge, self.state_conn)
+            llm = create_llm_judge(
+                self.config.judge, self.state_conn, index_conn=self.tx.index_conn
+            )
             if llm is None:
                 self.judge_mode = "heuristic"
                 self.consolidator = WALConsolidator(self.tx, **wal_kw)
@@ -218,6 +223,17 @@ class MemBridgeDaemon:
         if touched:
             rep["rendered_profiles"] = self.refresh_profiles(list(touched))
         return rep
+
+    def retry_deferred(self, *, limit: int = 50) -> dict[str, Any]:
+        """deferred_judge 대기열 재판정(LLM Judge 복구/예산 리셋 후 `flush-wal --retry-deferred`)."""
+        rep = self.consolidator.retry_deferred(limit=limit)
+        touched = rep.get("touched_scopes") or []
+        if touched:
+            rep["rendered_profiles"] = self.refresh_profiles(list(touched))
+        return rep
+
+    def deferred_judge_count(self) -> int:
+        return self.consolidator.deferred_count()
 
     def compact_events(self, *, force: bool = False, rotate: bool = True) -> dict[str, Any]:
         """v0.6: 이벤트 스냅샷/로테이션. writer lock 또는 단일 스레드 상태에서 호출해야 한다."""
@@ -387,6 +403,7 @@ class MemBridgeDaemon:
         report["embedding"] = self.embedding_status()
         report["judge_mode"] = self.judge_mode
         report["judge_pending_count"] = self.judge_queue_count()
+        report["deferred_judge_count"] = self.deferred_judge_count()
         return report
 
     def verify_vault(self) -> dict[str, Any]:
@@ -440,6 +457,7 @@ class MemBridgeDaemon:
             "embedding": self.embedding_status(),
             "judge_mode": self.judge_mode,
             "judge_pending_count": self.judge_queue_count(),
+            "judge_deferred_count": self.deferred_judge_count(),
         }
 
     def run_gc_for_scope(

@@ -3,16 +3,17 @@
 > 로컬 전용·에이전트 비종속 장기 기억 금고 → 개인 비서형 AI → 디지털 분신
 > ① 기억 축적 → ② 결정 분석 → ③ 사용자 파악 → ④ 분신 위임
 
-## 현재 기준선 (2026-12-24, `feat/stage2-recursive-loop` 기반 `f9291a7`)
+## 현재 기준선 (2026-12-24, `feat/stage2-recursive-loop`)
 
 | 항목 | 값 |
 |---|---|
 | 패키지 | 단일 `membridge` 0.6.0 (`src/membridge`) |
-| 테스트 | `python -m unittest discover -s tests` → 129 tests, OK (skip 1) |
+| 테스트 | `python -m unittest discover -s tests` → 139 tests, OK (skip 1) |
 | 검색 평가 | `scripts/eval_retrieval.py` recall@1/@5 100%, zero_hit 0% |
 | 결정 평가 | `scripts/eval_decisions.py` recall@1/@5 100%, field_assertion_recall 100% (25/25), neg FP 0% |
-| 1단계(축적) | 구현됨: WAL→Judge→승인 티어, 3-store, 복구, purge, 재색인 |
-| 2단계(결정 분석) | `kind='decision'` 1급 kind(스키마 v5, 마이그레이션·복구·색인·승인·Judge 경로) + 평가 하네스. 남음: LLM/host Judge의 실추출 품질 평가, 결정 → 3단계 합성 |
+| Judge 평가 | `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100% (committed 5/5, deferred 3/3), field 12/12 |
+| 1단계(축적) | 구현됨: WAL→Judge→승인 티어, 3-store, 복구, purge, 재색인, LLM Judge 실패 시 `deferred_judge` 보존 + `flush-wal --retry-deferred` 재판정 |
+| 2단계(결정 분석) | `kind='decision'` 1급 kind(스키마 v5, 마이그레이션·복구·색인·승인·Judge 경로) + 결정/Judge 평가 하네스. 남음: 실제 LLM 대상 추출 품질 측정, 결정 → 3단계 합성 |
 | 3단계(사용자 파악) | 스키마 씨앗만: `synthesis` kind, `synthesis_sources`, `is_stale`, `CORE_PROFILE` |
 | 4단계(분신) | 없음 |
 
@@ -46,8 +47,8 @@
 1. ~~승인 시 external_untrusted → user_direct 세탁 버그~~ (cycle 0에서 수정)
 2. 의존 경계 테스트 (cycle 0에서 추가)
 3. ~~결정 표현 결정(C: 1급 `kind='decision'`) → 결정 kind 구현 + `scripts/eval_decisions.py` 골든셋~~ (cycle 1 완료)
-4. **LLM Judge v2**: `provider` 매핑(ollama/openai/gemini), 관련 기억 top-5 컨텍스트, 실패 정책(DEFER+재처리) 결정, LLM edges 검증 규칙, 결정 추출 품질 평가(모의/실제 LLM)
-5. host Judge 모드의 결정 추출 지침(SKILL/README) + 프로필 반영(결정 pinned/스냅샷 렌더 확인)
+4. ~~**LLM Judge v2**: `provider` 매핑(ollama/openai/gemini), 관련 기억 top-5 컨텍스트, 실패 정책(DEFER+재처리), 결정 추출 파이프라인 평가(`eval_judge.py`)~~ (cycle 2 완료, LLM edges는 record-only 유지 결정). 남음: 실제 LLM(로컬 llava/ollama 등) 대상 추출 품질 실측
+5. host Judge 모드의 결정 추출 지침(SKILL/README) — cycle 2에서 DEFER/deferred 지침 반영. 프로필 반영(결정 pinned/스냅샷 렌더 확인) 남음
 6. 3단계 synthesis 워커 착수(결정 → 판단 기준 패턴 합성)
 7. 후보(2단계 범위 미정): `ingest` 커넥터 입구, `domain/*` + assistant 모드 — 참고안의 아이디어, 보안 결정(admin 전용 IPC·author 자기신고) 선행
 
@@ -57,3 +58,4 @@
 |---|---|---|---|---|
 | 0 | 2026-12-24 | 승인 시 external_untrusted 보존(gate.py/consolidator.py), 의존 경계 테스트, intent/roadmap 문서 | tests 112→116 pass, 검색 eval 유지 100% | 결정 표현은 게이트 대기 |
 | 1 | 2026-12-24 | 1급 `kind='decision'`(스키마 v5 `decision_json`+마이그레이션, vault frontmatter/path, FTS 필드 색인, recall/get 반환, Judge·승인·복구·purge·아카이브, `eval_decisions.py`+CI 게이트) | tests 116→129, 결정 eval recall@1/@5 100%, 필드 회수 25/25, 검색 eval 유지 100% | 사용자 게이트: C 선택 |
+| 2 | 2026-12-24 | LLM Judge v2: provider 매핑(ollama/openai/gemini+엔드포인트/키 기본값), 관련 기억 top-5 컨텍스트, 실패 정책 DEFER(`JudgeDeferError`→스키마 v6 `deferred_judge` 보존), `flush-wal --retry-deferred` CLI/IPC, host `DEFER`도 보존, `eval_judge.py`+CI 게이트, docs/SKILL 갱신 | tests 129→139, judge eval accuracy 100%(5 committed+3 deferred), 필드 12/12, 검색/결정 eval 유지 100% | 사용자 게이트: A 선택 |

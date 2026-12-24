@@ -31,6 +31,7 @@ def scrub_wal_events(
     result: dict[str, Any] = {
         "wal_lines_removed": 0,
         "judge_rows_removed": 0,
+        "deferred_rows_removed": 0,
         "offset_adjusted": False,
     }
     if not event_ids:
@@ -96,6 +97,16 @@ def scrub_wal_events(
             if eid in event_ids:
                 state_conn.execute("DELETE FROM judge_queue WHERE event_id = ?", (eid,))
                 result["judge_rows_removed"] += 1
+        # cycle 2: 보류 대기열에도 purge 대상 이벤트 원문이 남지 않게 한다
+        try:
+            drows = state_conn.execute("SELECT event_id FROM deferred_judge").fetchall()
+        except sqlite3.Error:
+            drows = []
+        for row in drows:
+            eid = str(row["event_id"] if hasattr(row, "keys") else row[0])
+            if eid in event_ids:
+                state_conn.execute("DELETE FROM deferred_judge WHERE event_id = ?", (eid,))
+                result["deferred_rows_removed"] += 1
     return result
 
 

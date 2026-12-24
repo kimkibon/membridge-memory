@@ -85,7 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init-token", help="Generate ~/.membridge/admin.token (0600)")
     sub.add_parser("verify", help="Verify Vault file integrity without overwriting originals")
     sub.add_parser("reconcile", help="Run startup reconciliation (quarantine unregistered files)")
-    sub.add_parser("flush-wal", help="Consume wal/stm_queue.jsonl and commit/queue memories")
+    p_flush = sub.add_parser("flush-wal", help="Consume wal/stm_queue.jsonl and commit/queue memories")
+    p_flush.add_argument(
+        "--retry-deferred",
+        action="store_true",
+        help="Re-judge records parked in deferred_judge (LLM judge failure/budget/defer)",
+    )
+    p_flush.add_argument("--limit", type=int, default=50, help="Max deferred records to retry")
     sub.add_parser("gc", help="Run expiration and active-limit GC across all scopes")
     sub.add_parser("rebuild-state", help="Rebuild state.db and index.db from Vault + state_events.jsonl")
     p_reindex = sub.add_parser("reindex", help="Rebuild index.db with the current embedding provider/model (daemon stopped)")
@@ -141,7 +147,14 @@ def app(argv: Optional[list[str]] = None) -> int:
 
     # P2 동시성 보호: verify / flush-wal / gc는 실행 중인 membridged가 있으면 IPC로 위임
     ipc_map = {"verify": "verify", "flush-wal": "flush_wal", "gc": "run_gc"}
-    if args.command in ipc_map:
+    if args.command == "flush-wal" and getattr(args, "retry_deferred", False):
+        delegated = _try_delegate_to_daemon(
+            paths, "flush_wal", {"retry_deferred": True, "limit": int(args.limit)}
+        )
+        if delegated is not None:
+            print(json.dumps(delegated, ensure_ascii=False, indent=2))
+            return 0
+    elif args.command in ipc_map:
         delegated = _try_delegate_to_daemon(paths, ipc_map[args.command])
         if delegated is not None:
             print(json.dumps(delegated, ensure_ascii=False, indent=2))
@@ -244,7 +257,11 @@ def app(argv: Optional[list[str]] = None) -> int:
                 print(json.dumps(daemon.reconcile_on_startup(), ensure_ascii=False, indent=2))
                 return 0
             if args.command == "flush-wal":
-                print(json.dumps(daemon.flush_wal(), ensure_ascii=False, indent=2))
+                if getattr(args, "retry_deferred", False):
+                    res = daemon.retry_deferred(limit=int(args.limit))
+                else:
+                    res = daemon.flush_wal()
+                print(json.dumps(res, ensure_ascii=False, indent=2))
                 return 0
             if args.command == "gc":
                 print(json.dumps(daemon.run_gc_all_scopes(), ensure_ascii=False, indent=2))

@@ -14,7 +14,7 @@ from unittest import mock
 
 from membridge.config import JudgeConfig, MemBridgePaths, load_config
 from membridge.daemon.core import MemBridgeDaemon
-from membridge.daemon.llm_judge import LLMJudge
+from membridge.daemon.llm_judge import JudgeDeferError, LLMJudge
 from membridge.daemon.transactions import EmbeddingReindexError, ScopeForbiddenError
 from membridge.mcp.adapter import MemBridgeMCPAdapter
 from membridge.models import MemoryDraft
@@ -268,7 +268,7 @@ class TestV11JudgeAndReindex(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
-    def test_llm_judge_retry_budget_and_fallback(self) -> None:
+    def test_llm_judge_retry_budget_and_defer(self) -> None:
         content = json.dumps({"candidates": [{"action": "ADD", "summary": "재시도 성공", "body": "본문"}]})
         srv, calls = self._run_judge_server([
             (500, {"error": "temporary"}),
@@ -291,19 +291,19 @@ class TestV11JudgeAndReindex(unittest.TestCase):
                 c2 = judge(self._agent_wal_record("두 번째 기록"))
                 self.assertEqual(c2[0].summary, "재시도 성공")
                 self.assertEqual(judge._get_used(), 14)
-                # 예산 초과 → LLM 호출 없이 휴리스틱 폴백
+                # 예산 초과 → LLM 호출 없이 JudgeDeferError(레코드는 deferred_judge에 보류)
                 calls_before = len(calls)
-                c3 = judge(self._agent_wal_record("세 번째 기록은 폴백"))
+                with self.assertRaises(JudgeDeferError) as ctx:
+                    judge(self._agent_wal_record("세 번째 기록은 보류"))
                 self.assertEqual(len(calls), calls_before)
-                self.assertEqual(c3[0].summary, "세 번째 기록은 폴백")
-                self.assertIn("llm fallback", c3[0].reason)
+                self.assertEqual(ctx.exception.reason, "JUDGE_BUDGET_EXCEEDED")
             finally:
                 conn.close()
         finally:
             srv.shutdown()
             srv.server_close()
 
-    def test_llm_judge_malformed_output_falls_back(self) -> None:
+    def test_llm_judge_malformed_output_defers(self) -> None:
         srv, calls = self._run_judge_server([
             (200, {"choices": [{"message": {"content": "not json at all"}}], "usage": {"total_tokens": 3}})
         ])
@@ -316,9 +316,9 @@ class TestV11JudgeAndReindex(unittest.TestCase):
                     timeout_seconds=3, max_retries=0, daily_token_limit=100,
                 )
                 judge = LLMJudge(cfg, conn)
-                c = judge(self._agent_wal_record("깨진 응답 폴백 기록"))
-                self.assertEqual(c[0].summary, "깨진 응답 폴백 기록")
-                self.assertIn("llm fallback", c[0].reason)
+                with self.assertRaises(JudgeDeferError) as ctx:
+                    judge(self._agent_wal_record("깨진 응답 보류 기록"))
+                self.assertIn("JUDGE_PARSE_FAILED", ctx.exception.reason)
                 self.assertEqual(len(calls), 1)
             finally:
                 conn.close()

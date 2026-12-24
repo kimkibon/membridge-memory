@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STATE_SCHEMA_VERSION = 5
+STATE_SCHEMA_VERSION = 6
 PROFILE_CHANGES_MAX_ROWS = 1000
 
 MEMORY_STATE_COLUMNS = """(
@@ -209,6 +209,17 @@ CREATE TABLE IF NOT EXISTS judge_queue (
     record_json TEXT NOT NULL,
     enqueued_at INTEGER NOT NULL
 );
+
+-- v0.12(cycle 2): LLM Judge 실패/예산 초과/DEFER로 보류된 원문 레코드(재판정 대기, WAL 회전과 무관하게 보존)
+CREATE TABLE IF NOT EXISTS deferred_judge (
+    event_id TEXT PRIMARY KEY,
+    record_json TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    deferred_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deferred_updated ON deferred_judge(updated_at);
 """
 )
 
