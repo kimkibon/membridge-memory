@@ -19,7 +19,8 @@ gc:
   protect_importance_threshold: 0.8
   interval_seconds: 300
 judge:
-  mode: "heuristic"          # heuristic | host | openai_compatible
+  mode: "heuristic"          # heuristic | host | openai_compatible (ollama/openai/gemini 별칭 허용)
+  provider: "openai_compatible"   # openai_compatible | ollama | openai | gemini (OpenAI 호환 엔드포인트)
   daily_token_limit: 500000
   timeout_seconds: 30
   max_retries: 2
@@ -28,5 +29,9 @@ judge:
   base_url: "http://127.0.0.1:11434/v1"
   model_id: ""
   api_key_env: "OPENAI_API_KEY"
+taint:
+  # 유휴 세션 오염 자동 해제 TTL(초). 기본 0=비활성(새 대화 시작 시 reset_session 표준 경로).
+  # 켜면 LLM 컨텍스트에 악성 데이터가 남은 채 오염만 풀릴 위험이 있으므로 신중히 사용.
+  idle_ttl_seconds: 0
 git:
   auto_commit_on_session_end: false

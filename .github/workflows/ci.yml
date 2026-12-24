@@ -85,6 +85,12 @@ jobs:
           PY
       - name: Retrieval eval gate
         run: python scripts/eval_retrieval.py --min-recall5 0.9
+      - name: Decision eval gate
+        run: python scripts/eval_decisions.py --min-recall5 0.9 --min-field 0.9
+      - name: Judge pipeline eval gate
+        run: python scripts/eval_judge.py --min-accuracy 0.9 --min-field 0.9
+      - name: Synthesis eval gate
+        run: python scripts/eval_synthesis.py --min-accuracy 0.9 --min-criteria 0.9 --min-citations 0.9
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ github.sha }}

@@ -80,7 +80,8 @@ class GCConfig:
 
 @dataclass
 class JudgeConfig:
-    mode: str = "heuristic"  # heuristic | host | openai_compatible
+    mode: str = "heuristic"  # heuristic | host | openai_compatible (ollama/openai/gemini aliases)
+    provider: str = "openai_compatible"  # openai_compatible | ollama | openai | gemini
     daily_token_limit: int = 500000
     timeout_seconds: int = 30
     max_retries: int = 2
@@ -89,6 +90,12 @@ class JudgeConfig:
     base_url: str = "http://127.0.0.1:11434/v1"
     model_id: str = ""
     api_key_env: str = "OPENAI_API_KEY"
+
+
+@dataclass
+class TaintConfig:
+    # 메모리 컨텍스트 잔존 위험 때문에 기본 비활성(0). 표준 경로는 새 대화의 reset_session.
+    idle_ttl_seconds: float = 0.0
 
 
 @dataclass
@@ -104,6 +111,7 @@ class MemBridgeConfig:
     profile: ProfileConfig = field(default_factory=ProfileConfig)
     gc: GCConfig = field(default_factory=GCConfig)
     judge: JudgeConfig = field(default_factory=JudgeConfig)
+    taint: TaintConfig = field(default_factory=TaintConfig)
     auto_commit_on_session_end: bool = False
 
 
@@ -176,6 +184,37 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
     return merged
 
 
+_PROVIDER_KEY_ENV = {
+    "openai": "OPENAI_API_KEY",
+    "openai_compatible": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "ollama": "",
+}
+
+
+def _resolve_judge_key_env(configured: str, provider: str) -> str:
+    """provider 별 기본 API 키 환경변수 이름을 적용한다.
+
+    default.yaml의 api_key_env(OPENAI_API_KEY)가 그대로 남아 있으면 provider 기본값을 우선한다.
+    """
+    if provider not in ("gemini", "ollama"):
+        return configured
+    if not configured or configured == "OPENAI_API_KEY":
+        return _PROVIDER_KEY_ENV[provider]
+    return configured
+
+
+def _effective_judge_provider(judge_d: dict[str, Any]) -> str:
+    """Resolve provider for status/key-env, honoring mode aliases (ollama/openai/gemini)."""
+    mode = str(judge_d.get("mode", "heuristic")).strip().lower()
+    provider = (
+        str(judge_d.get("provider", "openai_compatible")).strip().lower() or "openai_compatible"
+    )
+    if mode in ("ollama", "openai", "gemini"):
+        return mode
+    return provider
+
+
 def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None) -> MemBridgeConfig:
     """패키지 내장 default.yaml (또는 repo config/default.yaml) -> ~/.membridge/config.yaml -> config_file 병합."""
     bundled_yaml = Path(__file__).resolve().parent / "default.yaml"
@@ -192,6 +231,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
     prof_d = data.get("profile") or {}
     gc_d = data.get("gc") or {}
     judge_d = data.get("judge") or {}
+    taint_d = data.get("taint") or {}
     git_d = data.get("git") or {}
 
     return MemBridgeConfig(
@@ -219,6 +259,7 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
         ),
         judge=JudgeConfig(
             mode=str(judge_d.get("mode", "heuristic")).strip().lower() or "heuristic",
+            provider=_effective_judge_provider(judge_d),
             daily_token_limit=int(judge_d.get("daily_token_limit", 500000)),
             timeout_seconds=int(judge_d.get("timeout_seconds", 30)),
             max_retries=int(judge_d.get("max_retries", 2)),
@@ -226,7 +267,13 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
             wal_rotate_bytes=int(judge_d.get("wal_rotate_bytes", 1048576)),
             base_url=str(judge_d.get("base_url", "http://127.0.0.1:11434/v1")),
             model_id=str(judge_d.get("model_id", "")),
-            api_key_env=str(judge_d.get("api_key_env", "OPENAI_API_KEY")),
+            api_key_env=_resolve_judge_key_env(
+                str(judge_d.get("api_key_env", "OPENAI_API_KEY")),
+                _effective_judge_provider(judge_d),
+            ),
+        ),
+        taint=TaintConfig(
+            idle_ttl_seconds=float(taint_d.get("idle_ttl_seconds", 0.0)),
         ),
         auto_commit_on_session_end=bool(git_d.get("auto_commit_on_session_end", False)),
     )

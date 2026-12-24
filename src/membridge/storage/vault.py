@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 
 def init_vault(vault_dir: Path) -> None:
     """Vault 디렉토리 구조와 LF 강제용 .gitattributes를 초기화한다."""
-    for sub in ("atoms", "mocs", "synthesis", "skills", ".staging", "_quarantine", "_tombstones"):
+    for sub in ("atoms", "decisions", "mocs", "synthesis", "skills", ".staging", "_quarantine", "_tombstones"):
         (vault_dir / sub).mkdir(parents=True, exist_ok=True)
 
     gitattributes = vault_dir / ".gitattributes"
@@ -48,6 +48,8 @@ def build_relative_path(
     ts = dt.datetime.fromtimestamp(created_at_epoch, tz=dt.timezone.utc)
     if kind == "atom":
         return f"atoms/{slug}/{ts.year:04d}/{ts.month:02d}/{memory_id}.md"
+    if kind == "decision":
+        return f"decisions/{slug}/{ts.year:04d}/{ts.month:02d}/{memory_id}.md"
     if kind == "moc":
         return f"mocs/{slug}/moc_{logical_id}_r{revision}.md"
     if kind == "synthesis":

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from membridge.config import MemBridgePaths
+from membridge.decision import compose_index_body, merge_decision_update, normalize_decision, parse_decision_json
 from membridge.models import EdgeInput, MemoryDraft
 from membridge.retrieval.embeddings import EmbeddingProvider, NoOpEmbeddingProvider
 from membridge.storage.index_db import (
@@ -46,6 +47,7 @@ except ImportError:  # pragma: no cover
 
 KIND_PREFIX = {
     "atom": "mem",
+    "decision": "dec",
     "moc": "moc",
     "synthesis": "syn",
     "procedural": "skl",
@@ -145,6 +147,36 @@ class TransactionManager:
             self.state_conn.execute("DELETE FROM profile_changes WHERE version <= ?", (cutoff,))
         return new_ver
 
+    def _validate_synthesis_sources(
+        self, sources: Any, *, base_scope: str
+    ) -> list[dict[str, str]]:
+        """합성 소스 검증: 비어 있지 않고, 각 소스가 활성 상태이며 해시가 현재와 일치해야 한다."""
+        if not isinstance(sources, list) or not sources:
+            raise ValueError("synthesis_sources required for kind='synthesis'")
+        out: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in sources:
+            if not isinstance(item, dict):
+                raise ValueError("synthesis source must be an object")
+            source_id = str(item.get("source_id") or "").strip()
+            source_hash = str(item.get("source_hash") or "").strip()
+            if not source_id or not source_hash:
+                raise ValueError("synthesis source requires source_id and source_hash")
+            if source_id in seen:
+                continue
+            seen.add(source_id)
+            row = self.state_conn.execute(
+                "SELECT status, content_hash, kind FROM memory_state WHERE id = ?", (source_id,)
+            ).fetchone()
+            if row is None or row["status"] != "active":
+                raise ValueError(f"SYNTHESIS_SOURCE_MISSING: {source_id}")
+            if str(row["kind"]) == "synthesis":
+                raise ValueError(f"SYNTHESIS_SOURCE_INVALID: {source_id}")
+            if str(row["content_hash"]) != source_hash:
+                raise ValueError(f"SYNTHESIS_SOURCE_STALE: {source_id}")
+            out.append({"source_id": source_id, "source_hash": source_hash})
+        return out
+
     def _mark_synthesis_stale_for_source(self, source_id: str, now_ts: int) -> None:
         rows = self.state_conn.execute(
             "SELECT synthesis_id FROM synthesis_sources WHERE source_id = ?",
@@ -218,6 +250,13 @@ class TransactionManager:
             ],
             "summary": draft.summary,
         }
+        if draft.kind == "decision" and draft.decision:
+            frontmatter["decision"] = draft.decision
+        if draft.kind == "synthesis" and draft.synthesis_sources:
+            frontmatter["synthesis_sources"] = [
+                {"source_id": s["source_id"], "source_hash": s["source_hash"]}
+                for s in draft.synthesis_sources
+            ]
         md = render_markdown(frontmatter, draft.body)
         _, content_hash = atomic_write_md(self.paths.vault_dir, rel_path, md)
         return rel_path, content_hash
@@ -246,6 +285,33 @@ class TransactionManager:
         # 저장 경계 방어: 어떤 호출자든 시크릿/컨텍스트 블록이 Vault에 원문 저장되지 않도록 정제
         draft.summary, _ = sanitize_for_wal(draft.summary)
         draft.body, _ = sanitize_for_wal(draft.body)
+        if draft.kind == "decision":
+            if not draft.decision:
+                raise ValueError("decision payload required for kind='decision'")
+            draft.decision = normalize_decision(draft.decision)
+            draft.atom_type = None
+        elif draft.decision:
+            raise ValueError("decision payload is only allowed for kind='decision'")
+        if draft.kind == "synthesis":
+            draft.atom_type = None
+            draft.synthesis_sources = self._validate_synthesis_sources(
+                draft.synthesis_sources, base_scope=draft.scope
+            )
+            # 합성 → 소스 추적성: derived_from 엣지를 draft.edges에 반영해 DB·Vault frontmatter에 모두 기록
+            existing_edges = {(e.target_id, e.relation) for e in draft.edges}
+            for src in draft.synthesis_sources:
+                q = (src["source_id"], "derived_from")
+                if q not in existing_edges:
+                    draft.edges.append(
+                        EdgeInput(
+                            target_id=src["source_id"],
+                            relation="derived_from",
+                            reason="synthesis source",
+                        )
+                    )
+                    existing_edges.add(q)
+        elif draft.synthesis_sources:
+            raise ValueError("synthesis_sources is only allowed for kind='synthesis'")
         draft.edges = self._validate_runtime_edges(draft.edges, base_scope=draft.scope)
         prefix = KIND_PREFIX[draft.kind]
         memory_id = f"{prefix}_{new_ulid()}"
@@ -261,8 +327,8 @@ class TransactionManager:
                     id, logical_id, revision, kind, type, scope, summary, status, is_stale,
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
-                    verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                    verified_hash, integrity_status, supersedes_json, decision_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     memory_id,
@@ -284,6 +350,7 @@ class TransactionManager:
                     content_hash,
                     content_hash,
                     json.dumps(draft.supersedes, ensure_ascii=False),
+                    json.dumps(draft.decision or {}, ensure_ascii=False),
                     now_ts,
                 ),
             )
@@ -298,6 +365,20 @@ class TransactionManager:
                     "VALUES (?, ?, ?, ?)",
                     (memory_id, edge.target_id, edge.relation, edge.reason),
                 )
+            if draft.kind == "synthesis":
+                # 합성 → 소스 결정 추적성: synthesis_sources + derived_from 엣지
+                for src in draft.synthesis_sources:
+                    self.state_conn.execute(
+                        "INSERT OR REPLACE INTO synthesis_sources("
+                        "synthesis_id, source_id, source_hash_at_build, is_stale) "
+                        "VALUES (?, ?, ?, 0)",
+                        (memory_id, src["source_id"], src["source_hash"]),
+                    )
+                    self.state_conn.execute(
+                        "INSERT OR IGNORE INTO memory_edges(source_id, target_id, relation, reason) "
+                        "VALUES (?, ?, 'derived_from', 'synthesis source')",
+                        (memory_id, src["source_id"]),
+                    )
             self.state_conn.execute(
                 """
                 INSERT INTO wal_commits(
@@ -317,6 +398,7 @@ class TransactionManager:
             "CREATE",
             memory_id,
             {
+                "kind": draft.kind,
                 "scope": draft.scope,
                 "status": "active",
                 "trust_level": draft.trust_level,
@@ -334,7 +416,7 @@ class TransactionManager:
             scope=draft.scope,
             is_stale=0,
             summary=draft.summary,
-            body_text=draft.body,
+            body_text=compose_index_body(draft.body, draft.decision),
             content_hash=content_hash,
             updated_at=now_ts,
             vec_loaded=self.vec_loaded,
@@ -417,11 +499,17 @@ class TransactionManager:
         valid_until: Optional[int] = None,
         session_id: Optional[str] = None,
         event_id: Optional[str] = None,
+        decision: Optional[dict[str, Any]] = None,
+        taint_flags: Optional[list[str]] = None,
         source_channel: str = "mcp",
         embedding: Optional[bytes] = None,
         edges: Optional[list[EdgeInput]] = None,
     ) -> CommitResult:
-        """재시도 보호(request_id) + WHERE status='active' 단일 행 검증 + 메타/엣지 승계 기반 SUPERSEDE."""
+        """재시도 보호(request_id) + WHERE status='active' 단일 행 검증 + 메타/엣지 승계 기반 SUPERSEDE.
+
+        decision: kind='decision' 기억의 구조화 결정 필드 부분 갱신(기존 decision과 병합 후 normalize).
+        taint_flags: None이면 기존 taint 승계, 지정 시 새 값으로 치환(승인 시 []로 세탁 방지).
+        """
         replay = self._check_replay(request_id)
         if replay is not None:
             return CommitResult(
@@ -470,7 +558,18 @@ class TransactionManager:
         logical_id = str(old["logical_id"]) if kind in ("moc", "procedural") else new_id
         next_rev = int(old["revision"]) + 1 if kind in ("moc", "procedural") else 1
         old_taint_flags = json.loads(str(old["taint_flags_json"] or "[]"))
+        new_taint_flags = (
+            list(taint_flags) if taint_flags is not None else list(old_taint_flags)
+        )
         old_valid_from = old["valid_from"]
+        old_decision = parse_decision_json(old["decision_json"]) if kind == "decision" else None
+        if decision is not None:
+            if kind != "decision":
+                raise ValueError("decision update is only allowed for kind='decision'")
+            try:
+                old_decision = merge_decision_update(old_decision, decision)
+            except ValueError as exc:
+                raise ValueError(f"INVALID_DECISION: {exc}") from exc
 
         from membridge.models import EdgeInput
 
@@ -509,7 +608,8 @@ class TransactionManager:
             supersedes=[target_id],
             moc_refs=old_mocs,
             edges=carried_edges,
-            taint_flags=old_taint_flags,
+            taint_flags=new_taint_flags,
+            decision=old_decision,
             logical_id=logical_id,
             revision=next_rev,
         )
@@ -532,8 +632,8 @@ class TransactionManager:
                     id, logical_id, revision, kind, type, scope, summary, status, is_stale,
                     trust_level, taint_flags_json, pinned, importance, created_at, event_time,
                     valid_from, valid_until, last_confirmed_at, source_path, content_hash,
-                    verified_hash, integrity_status, supersedes_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?)
+                    verified_hash, integrity_status, supersedes_json, decision_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -544,7 +644,7 @@ class TransactionManager:
                     old["scope"],
                     new_summary,
                     trust_level,
-                    json.dumps(old_taint_flags, ensure_ascii=False),
+                    json.dumps(new_taint_flags, ensure_ascii=False),
                     old["pinned"],
                     old["importance"],
                     now_ts,
@@ -556,6 +656,7 @@ class TransactionManager:
                     content_hash,
                     content_hash,
                     json.dumps([target_id]),
+                    json.dumps(old_decision or {}, ensure_ascii=False),
                     now_ts,
                 ),
             )
@@ -604,7 +705,7 @@ class TransactionManager:
             "trust_level": trust_level,
             "importance": float(old["importance"]),
             "pinned": int(old["pinned"]),
-            "taint_flags": old_taint_flags,
+            "taint_flags": new_taint_flags,
         }
         if profile_ver is not None:
             ev_fields["profile_version"] = profile_ver
@@ -620,7 +721,7 @@ class TransactionManager:
             scope=str(old["scope"]),
             status="superseded",
             summary=str(old["summary"]),
-            body_text=old_body,
+            body_text=compose_index_body(old_body, old_decision),
             event_time=int(old["event_time"]),
             vec_loaded=self.vec_loaded,
         )
@@ -634,7 +735,7 @@ class TransactionManager:
             scope=str(old["scope"]),
             is_stale=0,
             summary=new_summary,
-            body_text=new_body,
+            body_text=compose_index_body(new_body, draft.decision),
             content_hash=content_hash,
             updated_at=now_ts,
             vec_loaded=self.vec_loaded,
@@ -732,13 +833,14 @@ class TransactionManager:
         old_path = self.paths.vault_dir / str(old["source_path"])
         if old_path.exists():
             _, old_body = parse_vault_markdown(old_path)
+        old_decision = parse_decision_json(old["decision_json"]) if str(old["kind"]) == "decision" else None
         move_to_archive_index(
             self.index_conn,
             memory_id=target_id,
             scope=str(old["scope"]),
             status=target_status,
             summary=str(old["summary"]),
-            body_text=old_body,
+            body_text=compose_index_body(old_body, old_decision),
             event_time=int(old["event_time"]),
             vec_loaded=self.vec_loaded,
         )
@@ -860,6 +962,10 @@ class TransactionManager:
                 purged_artifacts.append(f"wal/stm_queue.jsonl({wal_scrub['wal_lines_removed']} lines)")
             if wal_scrub.get("judge_rows_removed"):
                 purged_artifacts.append(f"state.db:judge_queue({wal_scrub['judge_rows_removed']} rows)")
+            if wal_scrub.get("deferred_rows_removed"):
+                purged_artifacts.append(
+                    f"state.db:deferred_judge({wal_scrub['deferred_rows_removed']} rows)"
+                )
         except OSError as exc:
             purge_warnings.append(f"WAL_SCRUB_FAILED: {exc}")
 
@@ -914,9 +1020,11 @@ class TransactionManager:
         all_rows = self.state_conn.execute("SELECT * FROM memory_state").fetchall()
         for r in all_rows:
             body = ""
+            meta: dict[str, Any] = {}
             p = self.paths.vault_dir / str(r["source_path"])
             if p.exists():
-                _, body = parse_vault_markdown(p)
+                meta, body = parse_vault_markdown(p)
+            body = compose_index_body(body, meta.get("decision") or parse_decision_json(r["decision_json"]))
             if r["status"] == "active" and r["integrity_status"] == "ok":
                 if stats is not None:
                     stats["active"] = int(stats.get("active", 0)) + 1

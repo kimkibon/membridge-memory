@@ -1,0 +1,16 @@
+{"id": "q-pg-why", "query": "데이터베이스 왜 PostgreSQL로 정했지?", "expect": "pgvector", "fields": {"chosen": "PostgreSQL", "alternatives": "MySQL"}}
+{"id": "q-pg-alt", "query": "MySQL이랑 MongoDB는 왜 버렸지?", "expect": "pgvector", "fields": {"alternatives": "MySQL", "alternatives2": "MongoDB"}}
+{"id": "q-pg-revisit", "query": "pgvector 언제 다시 검토하기로 했지?", "expect": "pgvector", "fields": {"revisit_if": "pgvector"}}
+{"id": "q-gradle", "query": "빌드 도구는 왜 Gradle로 바꿨지?", "expect": "gradle", "fields": {"chosen": "Gradle", "rationale": "증분 빌드"}}
+{"id": "q-auth", "query": "로그인 제공자는 뭐로 정했고 이유가 뭐야?", "expect": "auth", "fields": {"chosen": "GitHub", "rationale": "계정 매핑"}}
+{"id": "q-bluegreen", "query": "Why did we choose blue-green deployment?", "expect": "bluegreen", "fields": {"chosen": "blue-green", "alternatives": "canary"}}
+{"id": "q-bluegreen-alt", "query": "Why not canary deployment?", "expect": "bluegreen", "fields": {"alternatives": "canary"}}
+{"id": "q-cache", "query": "캐시는 왜 Redis 7로 정했지?", "expect": "cache", "fields": {"chosen": "Redis", "alternatives": "Memcached"}}
+{"id": "q-judge", "query": "LLM Judge 실패하면 왜 DEFER로 정했어?", "expect": "judgefail", "fields": {"chosen": "DEFER", "alternatives": "heuristic"}}
+{"id": "q-pkg", "query": "membridge-full과 lite는 왜 폐기했지?", "expect": "singlepkg", "fields": {"chosen": "단일 membridge", "alternatives": "membridge-full"}}
+{"id": "q-vault", "query": "기억 본문을 SQLite 대신 Vault로 정한 이유는?", "expect": "vaultbody", "fields": {"chosen": "Vault", "rationale": "감사"}}
+{"id": "q-fts", "query": "Why FTS5 OR queries instead of embeddings by default?", "expect": "ftsmode", "fields": {"chosen": "FTS5 OR", "alternatives": "embeddings"}}
+{"id": "q-privacy", "query": "클라우드 동기화는 왜 안 하기로 했지?", "expect": "privacy", "fields": {"chosen": "local-only", "alternatives": "클라우드"}}
+{"id": "q-cache-en", "query": "Why Redis instead of Memcached?", "expect": "cache", "fields": {"alternatives": "Memcached"}}
+{"id": "neg-k8s", "query": "쿠버네티스 클러스터 오토스케일링", "expect": null, "fields": {}}
+{"id": "neg-receipt", "query": "iPhone receipt scanning app", "expect": null, "fields": {}}

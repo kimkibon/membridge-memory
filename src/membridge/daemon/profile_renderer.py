@@ -52,6 +52,7 @@ def render_core_profile(
     global_pinned_budget: int = 250,
     project_pinned_budget: int = 400,
     snapshot_budget: int = 400,
+    synthesis_budget: int = 300,
     total_token_budget: Optional[int] = None,
 ) -> Path:
     """~/.membridge/profiles/<project_slug>/CORE_PROFILE.md 분할 예산 렌더링 (Ch.5 §2).
@@ -83,6 +84,8 @@ def render_core_profile(
         """
         SELECT id, summary FROM memory_state
         WHERE scope = 'global/user' AND status = 'active' AND integrity_status = 'ok' AND pinned = 1
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY importance DESC, updated_at DESC
         """
     ).fetchall()
@@ -93,6 +96,8 @@ def render_core_profile(
         """
         SELECT id, summary FROM memory_state
         WHERE scope = ? AND status = 'active' AND integrity_status = 'ok' AND pinned = 1
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY importance DESC, updated_at DESC
         """,
         (project_scope,),
@@ -100,10 +105,31 @@ def render_core_profile(
     p_lines = [f"- [{r['id']}] {escape_context_tags(str(r['summary']))}" for r in p_rows]
     p_fitted = _fit_lines_to_budget(p_lines, project_pinned_budget)
 
+    syn_rows = state_conn.execute(
+        """
+        SELECT id, summary, is_stale FROM memory_state
+        WHERE kind = 'synthesis' AND scope IN (?, 'global/user')
+          AND status = 'active' AND integrity_status = 'ok'
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
+        ORDER BY is_stale ASC, importance DESC, updated_at DESC
+        LIMIT 5
+        """,
+        (project_scope,),
+    ).fetchall()
+    syn_lines = [
+        f"- {'(stale) ' if int(r['is_stale']) else ''}[{r['id']}] "
+        f"{escape_context_tags(str(r['summary']))}"
+        for r in syn_rows
+    ]
+    syn_fitted = _fit_lines_to_budget(syn_lines, synthesis_budget)
+
     snap_rows = state_conn.execute(
         """
         SELECT id, kind, summary FROM memory_state
         WHERE scope = ? AND status = 'active' AND integrity_status = 'ok' AND pinned = 0
+          AND trust_level != 'external_untrusted'
+          AND (taint_flags_json IS NULL OR TRIM(taint_flags_json) IN ('[]', '', 'null'))
         ORDER BY CASE WHEN kind = 'moc' THEN 0 ELSE 1 END, importance DESC, updated_at DESC
         LIMIT 10
         """,
@@ -121,11 +147,12 @@ def render_core_profile(
             )
             + estimate_tokens("## Global Pinned")
             + estimate_tokens("## Project Pinned")
+            + estimate_tokens("## Judgment Criteria (synthesis)")
             + estimate_tokens("## Project Snapshot")
         )
         used_pinned = sum(estimate_tokens(line) for line in g_fitted) + sum(
             estimate_tokens(line) for line in p_fitted
-        )
+        ) + sum(estimate_tokens(line) for line in syn_fitted)
         remaining = total_token_budget - fixed_cost - used_pinned
         effective_snapshot_budget = max(0, min(snapshot_budget, remaining))
     s_fitted = _fit_lines_to_budget(s_lines, effective_snapshot_budget)
@@ -149,6 +176,10 @@ def render_core_profile(
     )
     sections.append(
         "\n## Project Pinned\n" + ("\n".join(p_fitted) if p_fitted else "- (none)")
+    )
+    sections.append(
+        "\n## Judgment Criteria (synthesis)\n"
+        + ("\n".join(syn_fitted) if syn_fitted else "- (none)")
     )
     sections.append(
         "\n## Project Snapshot\n" + ("\n".join(s_fitted) if s_fitted else "- (none)")
@@ -180,7 +211,8 @@ def render_affected_profiles(
         if sc.startswith("project/"):
             project_ids.add(sc[len("project/") :])
 
-    if "global/user" in scope_set or not project_ids:
+    if "global/user" in scope_set:
+        # 전역 변경은 모든 프로젝트 프로필에 반영된다
         rows = state_conn.execute(
             "SELECT DISTINCT scope FROM memory_state WHERE scope LIKE 'project/%'"
         ).fetchall()
@@ -190,6 +222,11 @@ def render_affected_profiles(
                 project_ids.add(sc[len("project/") :])
         if not project_ids:
             project_ids.add("default")
+    elif not project_ids:
+        # cycle 4: domain/* · agent/* 변경은 프로젝트 프로필과 무관하다.
+        # (기존 동작은 모든 project/* 프로필을 다시 렌더해 assistant 세션에 타 프로젝트
+        #  프로필 경로가 노출되는 문제가 있었다 — 도메인 스코프만으로는 프로필을 렌더하지 않는다.)
+        return []
 
     rendered: list[Path] = []
     for pid in sorted(project_ids):

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from membridge.daemon.profile_renderer import get_changed_pinned_since, get_profile_version
 from membridge.daemon.core import MemBridgeDaemon
 from membridge.daemon.transactions import ConflictError, ScopeForbiddenError, new_ulid
+from membridge.decision import merge_decision_update, normalize_decision, parse_decision_json
 from membridge.models import EdgeInput
 from membridge.retrieval.search import (
     find_conflict_candidates,
@@ -24,22 +27,82 @@ from membridge.security.gate import (
 from membridge.security.pre_wal import sanitize_for_wal
 
 
+DEFAULT_ASSISTANT_DOMAINS = ("work", "finance", "health", "relationships", "learning", "daily")
+DEFAULT_TAINT_IDLE_TTL_SECONDS = 0.0  # 기본 비활성 (config: taint.idle_ttl_seconds)
+
+
+def taint_idle_ttl_seconds(configured: float = DEFAULT_TAINT_IDLE_TTL_SECONDS) -> float:
+    """세션 오염 유휴 TTL(초). config 값이 기본이며, env MEMBRIDGE_TAINT_IDLE_TTL_SECONDS가 있으면 우선한다."""
+    raw = os.environ.get("MEMBRIDGE_TAINT_IDLE_TTL_SECONDS")
+    if raw is not None:
+        try:
+            return float(raw)
+        except ValueError:
+            pass
+    try:
+        return float(configured)
+    except (TypeError, ValueError):
+        return DEFAULT_TAINT_IDLE_TTL_SECONDS
+
+
 @dataclass
 class BoundSession:
     session_id: str
     project_id: str
     agent_id: str
+    mode: str = "project"  # project | assistant
+    domains: tuple[str, ...] = ()
     last_seen_profile_version: int = 0
-    session_tainted: bool = False
+    _session_tainted: bool = field(default=False, repr=False)
+    tainted_at: float = 0.0
+    last_activity_at: float = field(default_factory=time.time)
+    taint_idle_ttl: float = DEFAULT_TAINT_IDLE_TTL_SECONDS
     supports_turn_hooks: bool = False
 
     @property
+    def session_tainted(self) -> bool:
+        """유휴 TTL(config taint.idle_ttl_seconds, 기본 0=비활성)을 지난 오염은 자동 해제한다."""
+        if not self._session_tainted:
+            return False
+        ttl = taint_idle_ttl_seconds(self.taint_idle_ttl)
+        if ttl > 0 and (time.time() - self.last_activity_at) >= ttl:
+            self._session_tainted = False
+            self.tainted_at = 0.0
+            return False
+        return True
+
+    @session_tainted.setter
+    def session_tainted(self, value: bool) -> None:
+        if value:
+            if not self._session_tainted:
+                self.tainted_at = time.time()
+            # 오염을 새로 표시한 호출에서 곧바로 TTL 만료로 해제되지 않도록 활동 시각을 갱신한다
+            self.last_activity_at = time.time()
+        self._session_tainted = bool(value)
+
+    def touch(self) -> None:
+        self.last_activity_at = time.time()
+
+    def clear_taint(self) -> None:
+        self._session_tainted = False
+        self.tainted_at = 0.0
+
+    @property
     def allowed_scopes(self) -> set[str]:
+        if self.mode == "assistant":
+            areas = self.domains or DEFAULT_ASSISTANT_DOMAINS
+            return {"global/user", f"agent/{self.agent_id}"} | {
+                f"domain/{d}" for d in areas
+            }
         return {"global/user", f"project/{self.project_id}", f"agent/{self.agent_id}"}
 
     @property
     def project_scope(self) -> str:
         return f"project/{self.project_id}"
+
+    @property
+    def default_scope(self) -> str:
+        return "global/user" if self.mode == "assistant" else self.project_scope
 
 
 class MemBridgeMCPAdapter:
@@ -51,14 +114,29 @@ class MemBridgeMCPAdapter:
         *,
         project_id: str,
         agent_id: str,
+        mode: str = "project",
+        domains: Optional[list[str] | tuple[str, ...]] = None,
         supports_turn_hooks: bool = False,
     ) -> None:
         self.daemon = daemon
+        clean_mode = "assistant" if str(mode).strip().lower() == "assistant" else "project"
+        clean_domains: tuple[str, ...] = ()
+        if clean_mode == "assistant":
+            raw_domains = list(domains or DEFAULT_ASSISTANT_DOMAINS)
+            for item in raw_domains:
+                slug = str(item).strip().lower()
+                if slug and slug not in clean_domains:
+                    clean_domains += (slug,)
+            if not clean_domains:
+                clean_domains = DEFAULT_ASSISTANT_DOMAINS
         self.session = BoundSession(
             session_id=f"sess_{new_ulid()}",
             project_id=project_id,
             agent_id=agent_id,
+            mode=clean_mode,
+            domains=clean_domains,
             last_seen_profile_version=get_profile_version(daemon.state_conn),
+            taint_idle_ttl=float(getattr(getattr(daemon.config, "taint", None), "idle_ttl_seconds", 0.0)),
             supports_turn_hooks=supports_turn_hooks,
         )
 
@@ -80,16 +158,22 @@ class MemBridgeMCPAdapter:
             (alive if row is not None else removed).append(cid)
         # v0.8(P1-3): 전달 시점에 확인(ack) — 같은 changed_pinned_ids가 매 호출 반복되지 않도록 세션 포인터를 전진
         self.session.last_seen_profile_version = current_ver
+        # 유휴 TTL 판정은 이번 호출 활동을 갱신하기 전에 평가하고, 호출 종료 시점에 touch한다.
+        tainted_now = self.session.session_tainted
+        self.session.touch()
         return {
             "current_profile_version": current_ver,
             "changed_pinned_ids": alive,
             "removed_pinned_ids": removed,
-            "session_tainted": self.session.session_tainted,
+            "session_tainted": tainted_now,
             # v0.11: 호스트(에이전트)가 운영 상태를 감지할 수 있도록 노출
             "reindex_required": bool(getattr(self.daemon, "reindex_required", False)),
             "judge_mode": getattr(self.daemon, "judge_mode", "heuristic"),
             "judge_pending_count": int(self.daemon.judge_queue_count())
             if hasattr(self.daemon, "judge_queue_count")
+            else 0,
+            "judge_deferred_count": int(self.daemon.deferred_judge_count())
+            if hasattr(self.daemon, "deferred_judge_count")
             else 0,
         }
 
@@ -213,6 +297,7 @@ class MemBridgeMCPAdapter:
         query: str,
         kinds: Optional[list[str]] = None,
         limit: int = 10,
+        include_untrusted: bool = False,
     ) -> dict[str, Any]:
         items = recall_index(
             self.daemon.state_conn,
@@ -223,6 +308,7 @@ class MemBridgeMCPAdapter:
             limit=limit,
             vec_loaded=self.daemon.tx.vec_loaded,
             embedding_provider=self.daemon.embedding_provider,
+            include_untrusted=bool(include_untrusted),
         )
         # D7 보완: 요약만 노출돼도 오염 기억이 섞이면 세션을 오염 표시한다
         if items and not self.session.session_tainted:
@@ -289,15 +375,53 @@ class MemBridgeMCPAdapter:
         edges: Optional[list[dict[str, Any]]] = None,
         scope: Optional[str] = None,
         role: str = "agent",
+        kind: str = "atom",
+        decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """신규 기억 큐잉: 정밀 FTS 충돌 검사(force=True로 우회 가능) + 선택적 즉시 소비(flush=True로 read-your-writes 지원).
 
         role: 이 호출자를 기본 'agent'로 본다(WAL trust_level=agent_generated). 사용자의 명시적 발화를
         그대로 옮기는 경우에만 role='user'를 지정한다(user_direct 자동 커밋 경로).
+        kind: 'atom'(기본) 또는 'decision'. decision 지정 시 kind='decision'이고 decision 객체가 필수다:
+        {chosen, context?, alternatives?: [{option, why_not}], rationale?, revisit_if?: [..]}.
         """
-        req_scope = scope or self.session.project_scope
+        req_scope = scope or self.session.default_scope
         if req_scope not in self.session.allowed_scopes:
             raise ScopeForbiddenError(f"FORBIDDEN_SCOPE: {req_scope}")
+        raw_kind = str(kind).strip().lower()
+        if raw_kind not in ("atom", "decision"):
+            return {
+                "status": "invalid_payload",
+                "error_code": "INVALID_KIND",
+                "hint": "remember kind must be 'atom' or 'decision'",
+                "meta": self._meta(),
+            }
+        req_kind = raw_kind
+        req_decision: Optional[dict[str, Any]] = None
+        if req_kind == "decision":
+            if not isinstance(decision, dict):
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "DECISION_REQUIRED",
+                    "hint": "kind='decision' requires decision={chosen, context?, alternatives?, rationale?, revisit_if?}",
+                    "meta": self._meta(),
+                }
+            try:
+                req_decision = normalize_decision(decision)
+            except ValueError as exc:
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "INVALID_DECISION",
+                    "message": str(exc),
+                    "meta": self._meta(),
+                }
+        elif decision:
+            return {
+                "status": "invalid_payload",
+                "error_code": "DECISION_NOT_ALLOWED",
+                "hint": "Pass kind='decision' together with a decision object.",
+                "meta": self._meta(),
+            }
         wal_role = "user" if str(role).strip().lower() == "user" else "agent"
         edge_norm, edge_masked, edge_err = self._validate_edges(edges, base_scope=req_scope)
         if edge_err is not None:
@@ -308,6 +432,8 @@ class MemBridgeMCPAdapter:
                 content=content,
                 allowed_scopes=self.session.allowed_scopes,
                 limit=3,
+                state_conn=self.daemon.state_conn,
+                include_untrusted=False,
             )
             # I9: 완전 동일 문장은 충돌이 아니라 NOOP 후보이므로 WAL로 흘려보내 confirm_count 경로를 타게 한다
             predicted_summary = (content.splitlines()[0] if content.splitlines() else content).strip()[:160]
@@ -332,6 +458,8 @@ class MemBridgeMCPAdapter:
             event_time=event_time,
             valid_until=valid_until,
             edges=edge_norm,
+            kind=req_kind,
+            decision=req_decision,
         )
         if flush:
             flush_rep = self._scope_filtered_flush_report(self.daemon.flush_wal())
@@ -359,6 +487,18 @@ class MemBridgeMCPAdapter:
             "meta": self._meta(),
         }
 
+    def reset_session(self) -> dict[str, Any]:
+        """새 대화 시작 등에 서버 측 세션 오염 표시를 명시적으로 초기화한다."""
+        was_tainted = bool(self.session.session_tainted)
+        self.session.clear_taint()
+        return {
+            "status": "reset",
+            "session_id": self.session.session_id,
+            "was_tainted": was_tainted,
+            "session_tainted": False,
+            "meta": self._meta(),
+        }
+
     def tool_revise_memory(
         self,
         *,
@@ -369,9 +509,11 @@ class MemBridgeMCPAdapter:
         reason: str,
         valid_until: Optional[int] = None,
         edges: Optional[list[dict[str, Any]]] = None,
+        decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         row = self.daemon.state_conn.execute(
-            "SELECT scope, status, pinned FROM memory_state WHERE id = ?", (target_id,)
+            "SELECT scope, status, pinned, kind, decision_json FROM memory_state WHERE id = ?",
+            (target_id,),
         ).fetchone()
         if row is None:
             return {
@@ -394,6 +536,35 @@ class MemBridgeMCPAdapter:
         clean_body, m_body = sanitize_for_wal(new_body)
         clean_reason, m_reason = sanitize_for_wal(reason)
         masked_kinds = sorted(set(m_sum + m_body + m_reason + edge_masked))
+        updated_decision: Optional[dict[str, Any]] = None
+        if decision is not None:
+            if str(row["kind"]) != "decision":
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "DECISION_UPDATE_NOT_ALLOWED",
+                    "message": "decision update is only allowed for kind='decision'",
+                    "target_id": target_id,
+                    "meta": self._meta(),
+                }
+            if not isinstance(decision, dict):
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "INVALID_DECISION",
+                    "message": "decision must be an object",
+                    "target_id": target_id,
+                    "meta": self._meta(),
+                }
+            old_decision = parse_decision_json(row["decision_json"]) if row["decision_json"] else {}
+            try:
+                updated_decision = merge_decision_update(old_decision, decision)
+            except ValueError as exc:
+                return {
+                    "status": "invalid_payload",
+                    "error_code": "INVALID_DECISION",
+                    "message": str(exc),
+                    "target_id": target_id,
+                    "meta": self._meta(),
+                }
         payload = {
             "new_summary": clean_summary,
             "new_body": clean_body,
@@ -401,6 +572,8 @@ class MemBridgeMCPAdapter:
             "valid_until": valid_until,
             "edges": edge_norm,
         }
+        if updated_decision is not None:
+            payload["decision"] = updated_decision
         # I2 + P1-2: 오염 세션 또는 pinned 대상의 비훅 변경은 hard_hitl로 격리 (Ch.3 §3)
         tier = "hard_hitl" if (self.session.session_tainted or int(row["pinned"]) == 1) else "batch_digest"
         if not self.session.supports_turn_hooks:
@@ -565,6 +738,7 @@ class MemBridgeMCPAdapter:
         query: str,
         include_superseded: bool = True,
         limit: int = 5,
+        include_untrusted: bool = False,
     ) -> dict[str, Any]:
         items = search_archive(
             self.daemon.tx.index_conn,
@@ -572,5 +746,11 @@ class MemBridgeMCPAdapter:
             allowed_scopes=self.session.allowed_scopes,
             include_superseded=include_superseded,
             limit=limit,
+            state_conn=self.daemon.state_conn,
+            include_untrusted=bool(include_untrusted),
         )
+        # recall_index와 동일한 오염 계약: 명시적으로 연 untrusted 아카이브 요약도 세션을 오염시킨다.
+        if items and not self.session.session_tainted:
+            if self._ids_tainted([str(it.get("id")) for it in items]):
+                self.session.session_tainted = True
         return {"items": items, "meta": self._meta()}

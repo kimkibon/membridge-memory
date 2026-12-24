@@ -14,7 +14,7 @@ from membridge.daemon.profile_renderer import render_core_profile
 from membridge.daemon.core import MemBridgeDaemon
 from membridge.daemon.transactions import ConflictError, ScopeForbiddenError
 from membridge.mcp.adapter import MemBridgeMCPAdapter
-from membridge.security.gate import approve_pending_revision, finalize_turn_mutations
+from membridge.security.gate import approve_pending_revision, reject_pending_revision, finalize_turn_mutations
 
 from membridge.daemon.lockfile import DaemonLockError, ExclusiveFileLock
 
@@ -241,14 +241,47 @@ class MemBridgeIPCServer:
         if method == "verify":
             return self.daemon.verify_vault()
         if method == "flush_wal":
+            if bool(params.get("retry_deferred", False)):
+                return self.daemon.retry_deferred(limit=int(params.get("limit", 50)))
             return self.daemon.flush_wal()
+        if method == "ingest":
+            from membridge.ingest import IngestItem, ingest_item
+
+            item = IngestItem.from_params(params)
+            res = ingest_item(self.daemon, item)
+            if res.get("status") == "ingested" and res.get("scope"):
+                res["rendered_profiles"] = self.daemon.refresh_profiles([str(res["scope"])])
+            return res
         if method == "run_gc":
             return self.daemon.run_gc_all_scopes()
-        if method in ("admin_pin", "admin_unpin", "admin_purge", "admin_approve"):
+        if method == "status":
+            return {
+                **self.daemon.status(),
+                "daemon": {
+                    "running": True,
+                    "transport": self.transport,
+                    "tcp_port": self.tcp_port,
+                    "socket_path": str(self.socket_path) if self.transport == "unix" else None,
+                },
+            }
+        if method in (
+            "admin_pin",
+            "admin_unpin",
+            "admin_purge",
+            "admin_approve",
+            "admin_reject",
+            "admin_synthesize",
+        ):
             self._require_admin(params)
             if method in ("admin_pin", "admin_unpin"):
                 return self.daemon.set_pinned(
                     str(params["memory_id"]), method == "admin_pin"
+                )
+            if method == "admin_synthesize":
+                return self.daemon.synthesize(
+                    str(params["scope"]),
+                    dry_run=bool(params.get("dry_run", False)),
+                    limit=int(params.get("limit", 0) or 0),
                 )
             if method == "admin_purge":
                 res = self.daemon.tx.purge_memory(str(params["memory_id"]))
@@ -256,6 +289,16 @@ class MemBridgeIPCServer:
                 if sc and sc != "unknown":
                     res["rendered_profiles"] = self.daemon.refresh_profiles([sc])
                 return res
+            if method == "admin_reject":
+                rev_id = str(params["revision_id"])
+                scope_param = params.get("scope")
+                allowed = {"global/user", str(scope_param)} if scope_param else None
+                return reject_pending_revision(
+                    self.daemon.tx,
+                    revision_id=rev_id,
+                    allowed_scopes=allowed,
+                    reason=str(params.get("reason", "rejected by operator")),
+                )
             rev_id = str(params["revision_id"])
             scope = str(params["scope"])
             res = approve_pending_revision(
@@ -271,10 +314,14 @@ class MemBridgeIPCServer:
             project_id = str(params["project_id"])
             agent_id = str(params.get("agent_id", "default"))
             supports_turn_hooks = bool(params.get("supports_turn_hooks", False))
+            mode = str(params.get("mode", "project"))
+            domains = params.get("domains")
             adapter = MemBridgeMCPAdapter(
                 self.daemon,
                 project_id=project_id,
                 agent_id=agent_id,
+                mode=mode,
+                domains=domains,
                 supports_turn_hooks=supports_turn_hooks,
             )
             # v0.9(R4): 상한 초과 시 가장 오래 사용되지 않은 세션부터 축출
@@ -298,9 +345,29 @@ class MemBridgeIPCServer:
             return {
                 "session_id": adapter.session.session_id,
                 "allowed_scopes": sorted(adapter.session.allowed_scopes),
+                "mode": adapter.session.mode,
+                "domains": list(adapter.session.domains),
                 "supports_turn_hooks": supports_turn_hooks,
                 "profile_path": str(prof_path),
             }
+
+        if method == "eval_dataset":
+            # 전체 스코프(스코프 생략 시 홈 전체) 평가는 데몬 IPC에서 admin_token 검증을 거친다.
+            self._require_admin(params)
+            from membridge.evaluation import evaluate_dataset
+
+            return evaluate_dataset(
+                self.daemon.state_conn,
+                self.daemon.tx.index_conn,
+                self.daemon.paths.vault_dir,
+                cases=params.get("cases") or [],
+                sources=tuple(params.get("sources") or ("active",)),
+                limit=int(params.get("limit", 10)),
+                vec_loaded=self.daemon.tx.vec_loaded,
+                embedding_provider=self.daemon.embedding_provider,
+                verbose=bool(params.get("verbose", False)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
+            )
 
         session_id = str(params["session_id"])
         adapter = self._get_adapter(session_id)
@@ -310,6 +377,7 @@ class MemBridgeIPCServer:
                 query=str(params["query"]),
                 kinds=params.get("kinds"),
                 limit=int(params.get("limit", 10)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
             )
         if method == "get_memory":
             return adapter.tool_get_memory(ids=list(params["ids"]))
@@ -323,6 +391,8 @@ class MemBridgeIPCServer:
                 edges=params.get("edges"),
                 scope=params.get("scope"),
                 role=str(params.get("role", "agent")),
+                kind=str(params.get("kind", "atom")),
+                decision=params.get("decision"),
             )
         if method == "revise_memory":
             return adapter.tool_revise_memory(
@@ -333,7 +403,10 @@ class MemBridgeIPCServer:
                 reason=str(params["reason"]),
                 valid_until=params.get("valid_until"),
                 edges=params.get("edges"),
+                decision=params.get("decision"),
             )
+        if method == "reset_session":
+            return adapter.reset_session()
         if method == "retire_memory":
             return adapter.tool_retire_memory(
                 request_id=str(params["request_id"]),
@@ -355,6 +428,7 @@ class MemBridgeIPCServer:
                 query=str(params["query"]),
                 include_superseded=bool(params.get("include_superseded", True)),
                 limit=int(params.get("limit", 5)),
+                include_untrusted=bool(params.get("include_untrusted", False)),
             )
         if method == "finalize_turn":
             tainted = bool(params.get("tainted", False))
@@ -383,24 +457,48 @@ class MemBridgeIPCClient:
         *,
         tcp_port: Optional[int] = None,
         auth_token: Optional[str] = None,
+        run_dir: Optional[Path] = None,
     ) -> None:
         self.socket_path = socket_path
         self.tcp_port = tcp_port
         self.auth_token = auth_token
+        self.run_dir = run_dir
         self._req_seq = 0
 
     @classmethod
     def from_run_dir(cls, run_dir: Path) -> "MemBridgeIPCClient":
-        sock_path = run_dir / "membridged.sock"
-        port_path = run_dir / "membridged.port"
-        token_path = run_dir / "membridged.token"
+        client = cls(run_dir=run_dir)
+        client._refresh_endpoint(run_dir)
+        return client
+
+    def _refresh_endpoint(self, run_dir: Optional[Path] = None) -> bool:
+        """run/ 디렉터리의 현재 포트/토큰/소켓을 다시 읽는다(데몬 재시작 후 자동 재연결용)."""
+        rd = run_dir or self.run_dir
+        if rd is None:
+            return False
+        sock_path = rd / "membridged.sock"
+        port_path = rd / "membridged.port"
+        token_path = rd / "membridged.token"
         if _supports_unix_socket() and sock_path.exists():
-            return cls(socket_path=sock_path)
+            self.socket_path = sock_path
+            self.tcp_port = None
+            self.auth_token = None
+            return True
         if port_path.exists():
-            port = int(port_path.read_text(encoding="utf-8").strip())
+            try:
+                port = int(port_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                return False
             token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
-            return cls(tcp_port=port, auth_token=token)
-        return cls(socket_path=sock_path)
+            self.tcp_port = port
+            self.socket_path = None
+            self.auth_token = token
+            return True
+        if sock_path.exists():
+            self.socket_path = sock_path
+            self.tcp_port = None
+            return True
+        return False
 
     def _connect(self, timeout: float) -> socket.socket:
         if self.tcp_port is not None:
@@ -416,6 +514,19 @@ class MemBridgeIPCClient:
         raise ConnectionError("No valid IPC endpoint configured")
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0) -> Any:
+        try:
+            return self._call_once(method, params, timeout=timeout)
+        except PermissionError:
+            raise
+        except (ConnectionError, OSError):
+            # 데몬이 재시작되어 포트/소켓이 바뀐 경우: run/ 디렉터리를 다시 읽고 1회 재시도
+            if self.run_dir is not None and self._refresh_endpoint():
+                return self._call_once(method, params, timeout=timeout)
+            raise
+
+    def _call_once(
+        self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0
+    ) -> Any:
         deadline = time.monotonic() + timeout
         delay = 0.05
         last_err: Optional[Exception] = None

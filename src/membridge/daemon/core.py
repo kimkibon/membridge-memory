@@ -10,8 +10,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 from membridge.config import MemBridgeConfig, MemBridgePaths, load_config
+from membridge.decision import compose_index_body, parse_decision_json
 from membridge.daemon.consolidator import JudgeFn, WALConsolidator
-from membridge.daemon.llm_judge import create_llm_judge
+from membridge.daemon.llm_judge import (
+    SynthesisDeferError,
+    create_llm_judge,
+    create_llm_synthesizer,
+)
 from membridge.daemon.profile_renderer import render_affected_profiles, render_core_profile
 from membridge.daemon.transactions import EmbeddingReindexError, TransactionManager
 from membridge.retrieval.embeddings import EmbeddingProvider, create_embedding_provider
@@ -20,6 +25,12 @@ from membridge.storage.index_db import connect_index_db, move_to_archive_index, 
 from membridge.storage.snapshot import compact_events, verify_snapshot
 from membridge.storage.state_db import append_state_event, connect_state_db
 from membridge.storage.vault import init_vault, parse_vault_markdown, sha256_file
+from membridge.synthesis import (
+    MIN_SYNTHESIS_SOURCES,
+    collect_synthesis_sources,
+    existing_synthesis_source_sets,
+    heuristic_synthesize,
+)
 
 
 class MemBridgeDaemon:
@@ -66,7 +77,10 @@ class MemBridgeDaemon:
 
         # v0.11: Judge 모드 결정 — heuristic(기본) | host(에이전트 위임) | openai_compatible
         configured_mode = str(self.config.judge.mode).strip().lower()
-        if configured_mode not in ("heuristic", "host", "openai_compatible"):
+        if configured_mode in ("ollama", "openai", "gemini"):
+            # provider 별칭 모드: openai_compatible 경로로 처리(provider는 create_llm_judge가 해석)
+            configured_mode = "openai_compatible"
+        elif configured_mode not in ("heuristic", "host", "openai_compatible"):
             configured_mode = "heuristic"
         wal_kw = {"wal_rotate_bytes": self.config.judge.wal_rotate_bytes}
         if judge_fn is not None:
@@ -76,7 +90,9 @@ class MemBridgeDaemon:
             self.judge_mode = "host"
             self.consolidator = WALConsolidator(self.tx, host_deferred=True, **wal_kw)
         elif configured_mode == "openai_compatible":
-            llm = create_llm_judge(self.config.judge, self.state_conn)
+            llm = create_llm_judge(
+                self.config.judge, self.state_conn, index_conn=self.tx.index_conn
+            )
             if llm is None:
                 self.judge_mode = "heuristic"
                 self.consolidator = WALConsolidator(self.tx, **wal_kw)
@@ -86,6 +102,9 @@ class MemBridgeDaemon:
         else:
             self.judge_mode = "heuristic"
             self.consolidator = WALConsolidator(self.tx, **wal_kw)
+
+        # cycle 3: 합성 워커용 LLM synthesizer (Judge와 동일 provider/budget 정책, heuristic 모드면 None)
+        self.synthesizer = create_llm_synthesizer(self.config.judge, self.state_conn)
 
         # v0.11: 인덱스 임베딩 지문 vs 현재 설정 비교 → 불일치 시 reindex_required
         self._refresh_embedding_status()
@@ -218,6 +237,112 @@ class MemBridgeDaemon:
             rep["rendered_profiles"] = self.refresh_profiles(list(touched))
         return rep
 
+    def retry_deferred(self, *, limit: int = 50) -> dict[str, Any]:
+        """deferred_judge 대기열 재판정(LLM Judge 복구/예산 리셋 후 `flush-wal --retry-deferred`)."""
+        rep = self.consolidator.retry_deferred(limit=limit)
+        touched = rep.get("touched_scopes") or []
+        if touched:
+            rep["rendered_profiles"] = self.refresh_profiles(list(touched))
+        return rep
+
+    def deferred_judge_count(self) -> int:
+        return self.consolidator.deferred_count()
+
+    def synthesize(
+        self, scope: str, *, dry_run: bool = False, limit: int = 0
+    ) -> dict[str, Any]:
+        """cycle 3 (3단계): 스코프의 결정들에서 반복 판단 기준을 합성해 승인 대기로 올린다.
+
+        - 소스: 같은 스코프의 활성 결정 중 비오염·비외부(external_untrusted 제외), 최대 limit(기본 12).
+        - heuristic 모드: 반복 등장 기준어를 결정론적으로 추출(2건 이상 결정에 나타난 단어).
+        - LLM 모드: Judge provider/budget를 재사용. 실패 시 heuristic 폴백 없이 deferred 반환.
+        - 결과는 kind='synthesis' pending_revisions(batch_digest)로만 저장되며,
+          `membridge approve <revision_id> --scope <scope>`로 승인해야 프로필에 반영된다.
+        """
+        scope = str(scope or "").strip()
+        if not scope:
+            raise ValueError("scope is required")
+        src_limit = int(limit) if int(limit) > 0 else 12
+        sources = collect_synthesis_sources(self.state_conn, scope, limit=src_limit)
+        if len(sources) < MIN_SYNTHESIS_SOURCES:
+            return {
+                "status": "skipped",
+                "reason": "NOT_ENOUGH_SOURCES",
+                "scope": scope,
+                "source_count": len(sources),
+                "min_sources": MIN_SYNTHESIS_SOURCES,
+            }
+        source_refs = [
+            {"source_id": s["id"], "source_hash": s["content_hash"]} for s in sources
+        ]
+        source_ids = {s["id"] for s in sources}
+        for syn_id, existing_ids in existing_synthesis_source_sets(
+            self.state_conn, scope
+        ).items():
+            if existing_ids == source_ids:
+                return {
+                    "status": "skipped",
+                    "reason": "UP_TO_DATE",
+                    "scope": scope,
+                    "synthesis_id": syn_id,
+                    "source_count": len(sources),
+                }
+        synth_kind = "heuristic"
+        candidate = None
+        if self.synthesizer is not None:
+            synth_kind = "llm"
+            try:
+                candidate = self.synthesizer(scope, sources)
+            except SynthesisDeferError as exc:
+                # LLM 합성 실패 시 저품질 heuristic으로 대체하지 않는다(Judge 실패 정책과 동일)
+                return {
+                    "status": "deferred",
+                    "reason": exc.reason,
+                    "scope": scope,
+                    "synthesizer": synth_kind,
+                    "source_count": len(sources),
+                }
+        else:
+            candidate = heuristic_synthesize(scope, sources)
+        if candidate is None:
+            return {
+                "status": "skipped",
+                "reason": "NO_PATTERN",
+                "scope": scope,
+                "synthesizer": synth_kind,
+                "source_count": len(sources),
+            }
+        result: dict[str, Any] = {
+            "status": "preview" if dry_run else "queued_for_approval",
+            "scope": scope,
+            "synthesizer": synth_kind,
+            "candidate": candidate.to_dict(),
+            "sources": [{"id": s["id"], "summary": s["summary"]} for s in sources],
+            "source_count": len(sources),
+        }
+        if dry_run:
+            return result
+        payload = {
+            "scope": scope,
+            "kind": "synthesis",
+            "summary": candidate.summary,
+            "body": candidate.body,
+            "importance": candidate.importance,
+            "synthesis_sources": source_refs,
+            "confidence": candidate.confidence,
+        }
+        rev_id = enqueue_pending_revision(
+            self.state_conn,
+            tier="batch_digest",
+            action="ADD",
+            target_id=None,
+            candidate_payload=payload,
+            reason="synthesis: recurring judgment criteria",
+        )
+        result["revision_id"] = rev_id
+        result["tier"] = "batch_digest"
+        return result
+
     def compact_events(self, *, force: bool = False, rotate: bool = True) -> dict[str, Any]:
         """v0.6: 이벤트 스냅샷/로테이션. writer lock 또는 단일 스레드 상태에서 호출해야 한다."""
         return compact_events(self.paths, self.state_conn, force=force, rotate=rotate)
@@ -260,7 +385,7 @@ class MemBridgeDaemon:
         quarantine_dir = self.paths.vault_dir / "_quarantine"
         quarantine_dir.mkdir(parents=True, exist_ok=True)
 
-        for sub in ("atoms", "mocs", "synthesis", "skills"):
+        for sub in ("atoms", "decisions", "mocs", "synthesis", "skills"):
             sub_dir = self.paths.vault_dir / sub
             if not sub_dir.exists():
                 continue
@@ -304,7 +429,12 @@ class MemBridgeDaemon:
                 p = self.paths.vault_dir / str(row["source_path"])
                 body = ""
                 if p.exists():
-                    _, body = parse_vault_markdown(p)
+                    meta, body = parse_vault_markdown(p)
+                    body = compose_index_body(
+                        body, meta.get("decision") or parse_decision_json(row["decision_json"])
+                    )
+                else:
+                    body = compose_index_body("", parse_decision_json(row["decision_json"]))
                 emb = (
                     self.embedding_provider.embed(f"{row['summary']}\n{body}".strip())
                     if self.tx.vec_loaded
@@ -331,7 +461,7 @@ class MemBridgeDaemon:
         archive_state = {
             str(r["id"]): r
             for r in self.state_conn.execute(
-                "SELECT id, scope, status, summary, source_path, event_time FROM memory_state "
+                "SELECT id, scope, status, summary, source_path, event_time, decision_json FROM memory_state "
                 "WHERE status IN ('superseded', 'expired', 'archived')"
             ).fetchall()
         }
@@ -353,8 +483,12 @@ class MemBridgeDaemon:
             row = archive_state[aid]
             p = self.paths.vault_dir / str(row["source_path"])
             body = ""
+            meta: dict[str, Any] = {}
             if p.exists():
-                _, body = parse_vault_markdown(p)
+                meta, body = parse_vault_markdown(p)
+            body = compose_index_body(
+                body, meta.get("decision") or parse_decision_json(row["decision_json"])
+            )
             move_to_archive_index(
                 self.tx.index_conn,
                 memory_id=aid,
@@ -377,6 +511,7 @@ class MemBridgeDaemon:
         report["embedding"] = self.embedding_status()
         report["judge_mode"] = self.judge_mode
         report["judge_pending_count"] = self.judge_queue_count()
+        report["deferred_judge_count"] = self.deferred_judge_count()
         return report
 
     def verify_vault(self) -> dict[str, Any]:
@@ -430,6 +565,7 @@ class MemBridgeDaemon:
             "embedding": self.embedding_status(),
             "judge_mode": self.judge_mode,
             "judge_pending_count": self.judge_queue_count(),
+            "judge_deferred_count": self.deferred_judge_count(),
         }
 
     def run_gc_for_scope(
@@ -579,6 +715,68 @@ class MemBridgeDaemon:
             ).fetchall()
         ]
         return [self.run_gc_for_scope(sc, now_ts=now_ts) for sc in scopes]
+
+    def status(self) -> dict[str, Any]:
+        """운영 현황: 건수, 설정 provider, 최근 스냅샷·무결성 상태(읽기 전용)."""
+        counts = {
+            str(r["status"]): int(r["c"]) for r in self.state_conn.execute(
+                "SELECT status, COUNT(*) AS c FROM memory_state GROUP BY status"
+            ).fetchall()
+        }
+        archived_total = sum(counts.get(k, 0) for k in ("archived", "expired", "superseded"))
+        pending_row = self.state_conn.execute(
+            "SELECT COUNT(*) AS c FROM pending_revisions WHERE status = 'pending'"
+        ).fetchone()
+        bad_integrity = int(
+            self.state_conn.execute(
+                "SELECT COUNT(*) AS c FROM memory_state WHERE integrity_status != 'ok'"
+            ).fetchone()["c"]
+        )
+        snap = verify_snapshot(self.paths)
+        snap_path = self.paths.home / "state_snapshot.json"
+        try:
+            snap_stat = snap_path.stat()
+            snap_meta = {
+                "path": str(snap_path),
+                "modified_at": int(snap_stat.st_mtime),
+                "size_bytes": int(snap_stat.st_size),
+            }
+        except OSError:
+            snap_meta = {"path": str(snap_path), "modified_at": None, "size_bytes": None}
+        return {
+            "home": str(self.paths.home),
+            "counts": {
+                "active": int(counts.get("active", 0)),
+                "archived": int(archived_total),
+                "pending": int(pending_row["c"]),
+                "total": int(sum(counts.values())),
+                "by_status": counts,
+            },
+            "embedding": self.embedding_status(),
+            "judge": {
+                "mode": str(getattr(self.config.judge, "mode", "heuristic")),
+                "provider": str(getattr(self.config.judge, "provider", "openai_compatible")),
+                "pending": int(self.judge_queue_count()),
+                "deferred": int(self.deferred_judge_count()),
+            },
+            "taint": {
+                "idle_ttl_seconds": float(getattr(getattr(self.config, "taint", None), "idle_ttl_seconds", 0.0)),
+            },
+            "snapshot": {**snap, "recent": snap_meta},
+            "integrity": {
+                "ok": bad_integrity == 0,
+                "issues": bad_integrity,
+            },
+            "profile_version": int(
+                (
+                    self.state_conn.execute(
+                        "SELECT value FROM daemon_meta WHERE key = 'profile_version'"
+                    ).fetchone()
+                    or {"value": 0}
+                )["value"]
+                or 0
+            ),
+        }
 
     def set_pinned(self, memory_id: str, pinned: bool) -> dict[str, Any]:
         """분리 승인 채널 전용 pin/unpin (profile_version 갱신 + 이벤트 로그 + CORE_PROFILE 자동 갱신)."""

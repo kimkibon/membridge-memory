@@ -1,0 +1,594 @@
+{
+  "name": "stage1_realistic",
+  "version": 1,
+  "scope": "project/eval",
+  "description": "50+ realistic Korean/English life-work memories and 20+ paraphrase/short-keyword queries for FTS vs hybrid embedding comparison",
+  "memories": [
+    {
+      "id": "m01",
+      "kind": "decision",
+      "summary": "오피스 출근 정책은 주 3회(화·수·목)로 결정했다.",
+      "body": "오피스 출근 정책은 주 3회(화·수·목)로 결정했다. 기존 주 2회 출근에서 변경했고, 수요일은 전사 출근일이다. 풀 원격은 신입 온보딩이 어려워 제외했고 다음 분기에 재검토한다.",
+      "decision": {
+        "chosen": "오피스 출근 주 3회(화·수·목)",
+        "rationale": "협업 밀도와 온보딩 품질을 높이기 위해",
+        "alternatives": [
+          "주 2회 출근",
+          "풀 원격"
+        ],
+        "revisit_if": "분기 회고에서 생산성 지표가 악화되면"
+      },
+      "scope": "project/eval"
+    },
+    {
+      "id": "m02",
+      "kind": "decision",
+      "summary": "Enterprise 요금제는 월 220만원으로 인상했다.",
+      "body": "Enterprise 요금제 가격을 월 200만원에서 월 220만원으로 인상했다. 연간 계약 고객은 3개월 유예 기간을 제공한다.",
+      "decision": {
+        "chosen": "Enterprise 월 220만원",
+        "rationale": "지원 비용 증가와 SLA 강화 반영",
+        "alternatives": [
+          "월 200만원 유지",
+          "사용량 과금"
+        ],
+        "revisit_if": "이탈률이 5%를 넘으면"
+      },
+      "scope": "project/eval"
+    },
+    {
+      "id": "m03",
+      "kind": "decision",
+      "summary": "데이터베이스는 PostgreSQL 16을 유지하기로 결정했다.",
+      "body": "데이터베이스는 PostgreSQL 16을 유지한다. JSONB 검색과 트랜잭션 격리 수준이 결정 이유이며 MySQL 전환은 보류했다.",
+      "decision": {
+        "chosen": "PostgreSQL 16 유지",
+        "rationale": "JSONB와 안정적인 트랜잭션",
+        "alternatives": [
+          "MySQL 8",
+          "SQLite"
+        ],
+        "revisit_if": "쓰기 부하가 초당 5천 건을 넘으면"
+      },
+      "scope": "project/eval"
+    },
+    {
+      "id": "m04",
+      "summary": "캐시는 Redis 7을 세션 토큰과 조회 결과에 사용한다.",
+      "body": "캐시는 Redis 7을 사용한다. 세션 토큰 저장과 frequently accessed profile 조회 결과 캐싱에 쓴다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m05",
+      "summary": "워라밸 원칙: 주말에는 업무 연락을 받지 않고 충분히 휴식한다.",
+      "body": "워라밸 원칙은 주말 휴식 기준을 지키는 것이다. 주말에는 업무 메신저와 이메일을 확인하지 않고 가족과 쉬는 시간을 우선한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m06",
+      "summary": "배우자 이름은 지은이고, 주말마다 함께 요리한다.",
+      "body": "배우자 지은과는 주말마다 함께 요리하고 산책한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m07",
+      "summary": "팀원은 박서준, 이하나, 최유진 세 명이다.",
+      "body": "팀원은 박서준(백엔드), 이하나(프론트엔드), 최유진(디자인) 세 명이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m08",
+      "summary": "백엔드는 FastAPI와 Python 3.12로 개발한다.",
+      "body": "백엔드 서비스는 FastAPI와 Python 3.12를 사용한다. 비동기 I/O와 OpenAPI 자동 문서화를 선호한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m22",
+      "summary": "백엔드 기술스택은 FastAPI, PostgreSQL, Redis, Docker 조합이다.",
+      "body": "백엔드 기술스택은 FastAPI, PostgreSQL, Redis, Docker, GitHub Actions이다. 신규 서비스도 이 조합을 표준으로 삼는다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m09",
+      "summary": "프론트엔드는 React 18과 TypeScript를 사용한다.",
+      "body": "프론트엔드는 React 18, TypeScript, Vite를 사용하며 상태 관리는 Zustand로 통일했다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m10",
+      "summary": "Kubernetes 클러스터에 서비스를 배포하고 Helm을 사용한다.",
+      "body": "운영 배포는 Kubernetes(EKS)와 Helm chart로 관리한다. staging과 production 네임스페이스를 분리한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m11",
+      "summary": "AWS 비용이 월 300만원을 넘으면 알림을 받는다.",
+      "body": "AWS Cost Explorer 알림을 월 300만원으로 설정했다. RI와 Savings Plans를 분기마다 검토한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m12",
+      "summary": "1on1 미팅은 매월 첫째 주 화요일에 진행한다.",
+      "body": "팀원과의 1on1은 매월 첫째 주 화요일 30분으로 고정한다. 성장 목표와 막힌 부분을 이야기한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m13",
+      "summary": "건강 관리: 수면 7시간과 주 3회 러닝을 목표로 한다.",
+      "body": "건강을 위해 수면 7시간을 지키고 주 3회 아침 러닝을 한다. 허리 통증이 있으면 스트레칭을 먼저 한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m14",
+      "summary": "재정 원칙: 비상금 6개월치를 유지하고 투자는 분산한다.",
+      "body": "비상금은 생활비 6개월치를 유지한다. 투자 원칙은 인덱스 ETF 중심 분산이며 레버리지 코인 투자는 하지 않는다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m15",
+      "summary": "학습 목표: 주 5시간 Rust 공부와 월 2권 독서.",
+      "body": "학습은 주 5시간 Rust 공부와 월 2권 독서를 목표로 한다. 주말 오전에 집중 시간을 둔다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m16",
+      "summary": "여행 계획: 5월 제주도 3박 4일, 가을에 후쿠오카.",
+      "body": "5월에 제주도 3박 4일 여행을 예약했다. 가을에는 후쿠오카 2박 3일을 계획 중이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m17",
+      "summary": "고객 온보딩 피드백은 첫 10분 안에 가치를 보여달라는 요청이 많다.",
+      "body": "온보딩 피드백에서 첫 10분 안에 가치를 보여주고 템플릿 예시를 제공해달라는 의견이 많았다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m18",
+      "summary": "회의 규칙: 월요일 10시 주간 회의, 시작 5분 전 회의록 공유.",
+      "body": "주간 회의는 월요일 10시에 45분간 진행한다. 회의록은 시작 5분 전에 공유하고 결정과 담당자를 남긴다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m19",
+      "summary": "코드리뷰 규칙: 24시간 내 응답, 300줄 이하 PR 권장.",
+      "body": "코드리뷰는 24시간 안에 응답한다. PR은 300줄 이하로 유지하고 테스트와 롤백 계획을 포함한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m20",
+      "summary": "배포 일정: 매주 목요일 오후 2시에 production 릴리스.",
+      "body": "정기 배포는 매주 목요일 오후 2시에 진행한다. 금요일 배포는 긴급 핫픽스만 허용한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m21",
+      "summary": "모니터링은 Grafana와 Prometheus로 대시보드를 구성한다.",
+      "body": "모니터링 스택은 Prometheus 수집과 Grafana 대시보드, Alertmanager 알림으로 구성한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m23",
+      "summary": "시니어 백엔드 개발자 채용을 위한 면접을 진행 중이다.",
+      "body": "시니어 백엔드 개발자 채용 공고를 열었고 다음 주부터 기술 면접을 본다. 시스템 디자인과 장애 대응 경험을 중점적으로 본다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m24",
+      "summary": "목표: 6월까지 Rust CLI 도구를 배포한다.",
+      "body": "6월까지 Rust로 작성한 CLI 도구를 crates.io에 배포하는 목표를 세웠다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m25",
+      "summary": "취미는 주 2회 실내 클라이밍이다.",
+      "body": "취미로 실내 클라이밍을 주 2회 한다. 주로 볼더링을 즐긴다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m26",
+      "summary": "커피는 디카페인 아메리카노를 좋아한다.",
+      "body": "카페에서는 디카페인 아메리카노를 마시고 카페인은 오전까지만 마신다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m27",
+      "summary": "점심 루틴은 12시에 팀과 함께 샐러드나 국밥을 먹는다.",
+      "body": "점심은 12시에 팀원과 함께 먹는다. 가볍게 샐러드나 따뜻한 국밥을 선호한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m28",
+      "summary": "매주 일요일 저녁에 부모님께 전화를 드린다.",
+      "body": "주말 일요일 저녁 7시에 부모님께 안부 전화를 드린다. 명절에는 미리 선물을 준비한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m29",
+      "summary": "반려동물은 고양이 보리이고 사료는 습식 위주다.",
+      "body": "반려묘 이름은 보리다. 건강을 위해 습식 사료와 충분한 물을 제공한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m30",
+      "summary": "독서 노트: Thinking, Fast and Slow에서 편향을 기록했다.",
+      "body": "Thinking, Fast and Slow를 읽고 시스템 1과 시스템 2 사고 편향 사례를 독서 노트에 정리했다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m31",
+      "summary": "아키텍처 원칙: 서비스 간 통신은 이벤트 기반 비동기 메시징을 우선한다.",
+      "body": "아키텍처 원칙은 이벤트 기반 아키텍처와 비동기 메시징을 우선하고, 동기 호출은 꼭 필요할 때만 사용한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m32",
+      "summary": "보안 원칙: 모든 계정에 2FA를 필수로 설정한다.",
+      "body": "보안을 위해 모든 계정에 2FA와 비밀번호 관리자를 사용한다. API 키는 환경변수에만 보관한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m33",
+      "summary": "장애 대응: 복구 후 48시간 안에 postmortem을 작성한다.",
+      "body": "장애가 발생하면 복구 후 48시간 안에 postmortem을 작성하고 재발 방지 액션 아이템을 추적한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m34",
+      "summary": "로컬 저장소는 SQLite WAL 모드와 FTS5 인덱스를 사용한다.",
+      "body": "로컬 저장소는 SQLite WAL 모드와 FTS5 한글 2-gram 인덱스를 사용한다. 스냅샷은 체크섬으로 무결성을 검증한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m35",
+      "summary": "임베딩 제공자는 ollama의 nomic-embed-text 모델을 사용한다.",
+      "body": "임베딩은 ollama nomic-embed-text 모델로 로컬 생성하며 차원은 768이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m36",
+      "summary": "Judge 기본 모드는 heuristic이며 LLM Judge는 openai_compatible로 전환 가능하다.",
+      "body": "Judge는 기본 heuristic으로 동작하고, 필요하면 openai_compatible 또는 ollama provider로 전환한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m37",
+      "summary": "프로필 문서 CORE_PROFILE은 승인·pin 변경 시 자동 갱신된다.",
+      "body": "CORE_PROFILE.md는 pinned 기억과 최신 decision을 반영해 자동 렌더링된다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m38",
+      "summary": "백업은 스냅샷 v2 체크섬과 Vault 파일 보관으로 한다.",
+      "body": "백업은 스냅샷 v2와 Vault 마크다운 파일을 함께 보관하고 정기적으로 verify를 실행한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m39",
+      "summary": "문서화는 Obsidian vault에 주간 회고와 결정 로그를 기록한다.",
+      "body": "문서는 Obsidian vault에 정리한다. 주간 회고와 결정 로그를 마크다운으로 남긴다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m40",
+      "summary": "팀 회의는 영어와 한국어를 섞어서 진행한다.",
+      "body": "팀 회의에서는 영어 용어와 한국어 설명을 함께 사용하며 문서는 영어 제목을 병기한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m41",
+      "summary": "생산성은 time blocking과 아침 집중 시간으로 관리한다.",
+      "body": "생산성을 위해 calendar time blocking을 쓰고 오전 9시부터 11시를 집중 시간으로 비워둔다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m42",
+      "summary": "아침 루틴은 기상 후 물 마시기, 스트레칭, 뉴스 확인이다.",
+      "body": "아침 루틴은 물 한 잔 마시기, 10분 스트레칭, 주요 뉴스 확인 순서다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m43",
+      "summary": "커피 지출을 줄이려고 주 3회만 카페에 간다.",
+      "body": "커피값을 아끼기 위해 카페 방문을 주 3회로 제한하고 집에서 원두를 내린다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m44",
+      "summary": "여행 준비 체크리스트: 여권, 유심, 상비약, 예약 확인서.",
+      "body": "여행 준비 체크리스트에는 여권, 유심, 상비약, 숙소·항공 예약 확인서가 포함된다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m45",
+      "summary": "면접 질문은 시스템 디자인, 장애 대응, 코드리뷰 경험 중심이다.",
+      "body": "채용 면접 질문은 시스템 디자인, 장애 대응, 코드리뷰와 협업 경험을 중심으로 구성한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m46",
+      "summary": "회고는 격주 금요일 오후 4시에 진행하고 액션 아이템을 남긴다.",
+      "body": "팀 회고는 격주 금요일 오후 4시에 진행한다. 좋았던 점, 아쉬운 점, 액션 아이템을 기록한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m47",
+      "summary": "3분기 OKR은 신규 고객 20개사 확보와 온보딩 시간 30% 단축이다.",
+      "body": "3분기 OKR은 신규 고객 20개사 확보, 온보딩 시간 30% 단축, 장애 MTTR 20% 개선이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m48",
+      "summary": "고객 미팅은 매주 수요일 오후에 진행한다.",
+      "body": "주요 고객과의 정기 미팅은 매주 수요일 오후 3시에 진행하고 피드백을 이슈로 등록한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m49",
+      "summary": "릴리스마다 CHANGELOG.md를 갱신하고 Breaking change를 표시한다.",
+      "body": "릴리스 노트는 CHANGELOG.md에 기록하고 Breaking change와 마이그레이션 안내를 표시한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m50",
+      "summary": "테스트 기준은 pytest와 unittest를 모두 통과해야 한다.",
+      "body": "테스트 기준은 pytest 전체 스위트와 unittest discover가 모두 통과해야 하며 Windows와 POSIX 모두에서 검증한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m51",
+      "summary": "Weekly review: Friday afternoon review of commitments and stalled work.",
+      "body": "Every Friday afternoon I do a weekly review: commitments, stalled work, and next week priorities.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m52",
+      "summary": "Design doc template: context, goals, non-goals, risks, rollout plan.",
+      "body": "The design doc template covers context, goals, non-goals, risks, and rollout plan.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m53",
+      "summary": "장기 비전은 로컬 우선 디지털 분신 AI 비서를 만드는 것이다.",
+      "body": "장기 비전은 로컬 우선 장기 기억과 디지털 분신 AI 비서를 직접 만드는 것이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m54",
+      "summary": "선물 목록: 부모님께는 발마사지기, 지은에게는 도자기 머그컵.",
+      "body": "명절 선물 목록은 부모님께 발마사지기, 배우자 지은에게는 도자기 머그컵이다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m55",
+      "summary": "집안일 분담: 설거지는 내가, 빨래는 지은이 담당한다.",
+      "body": "집안일은 설거지와 분리수거를 내가 하고 빨래와 청소는 배우자 지은이 담당한다.",
+      "scope": "project/eval"
+    },
+    {
+      "id": "m56",
+      "summary": "Emergency contacts are stored in the offline password vault.",
+      "body": "Emergency contacts and insurance details are stored in the offline password vault.",
+      "scope": "project/eval"
+    }
+  ],
+  "queries": [
+    {
+      "query": "워라밸 원칙 주말 휴식",
+      "expected_ids": [
+        "m05"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "일과 삶의 균형 지키는 규칙",
+      "expected_keywords": [
+        "워라밸"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "오피스 출근 주 3회",
+      "expected_ids": [
+        "m01"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "Enterprise 요금제 월 220만원",
+      "expected_ids": [
+        "m02"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "데이터베이스 PostgreSQL 16",
+      "expected_ids": [
+        "m03"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "로컬 저장소 SQLite WAL",
+      "expected_ids": [
+        "m34"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "캐시 Redis 7",
+      "expected_ids": [
+        "m04"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "백엔드 기술스택 FastAPI PostgreSQL",
+      "expected_ids": [
+        "m22",
+        "m08"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "시니어 백엔드 개발자 채용 면접",
+      "expected_ids": [
+        "m23"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "Kubernetes Helm 배포",
+      "expected_ids": [
+        "m10"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "AWS 비용 300만원 알림",
+      "expected_ids": [
+        "m11"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "수면 7시간 러닝",
+      "expected_ids": [
+        "m13"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "비상금 6개월 재정 원칙",
+      "expected_ids": [
+        "m14"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "제주도 여행 5월",
+      "expected_ids": [
+        "m16"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "고양이 보리",
+      "expected_ids": [
+        "m29"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "Thinking Fast and Slow 독서",
+      "expected_ids": [
+        "m30"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "이벤트 기반 아키텍처",
+      "expected_ids": [
+        "m31"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "2FA 보안 계정",
+      "expected_ids": [
+        "m32"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "장애 postmortem 48시간",
+      "expected_ids": [
+        "m33"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "ollama nomic-embed-text 임베딩",
+      "expected_ids": [
+        "m35"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "pytest unittest 테스트 기준",
+      "expected_ids": [
+        "m50"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "부모님 일요일 전화",
+      "expected_ids": [
+        "m28"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "time blocking 생산성",
+      "expected_keywords": [
+        "time blocking"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "design doc template risks",
+      "expected_ids": [
+        "m52"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "클라이밍",
+      "expected_ids": [
+        "m25"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "집안일 분담 설거지",
+      "expected_ids": [
+        "m55"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "저축 여유자금 목표",
+      "expected_keywords": [
+        "비상금"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "여름 휴가 목적지",
+      "expected_keywords": [
+        "제주도"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "반려묘 돌보는 방법",
+      "expected_keywords": [
+        "보리"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "주말에 쉬는 시간 우선",
+      "expected_keywords": [
+        "워라밸"
+      ],
+      "scope": "project/eval"
+    },
+    {
+      "query": "개인정보 2단계 인증",
+      "expected_keywords": [
+        "2FA"
+      ],
+      "scope": "project/eval"
+    }
+  ]
+}

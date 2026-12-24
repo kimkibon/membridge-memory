@@ -69,10 +69,15 @@ class OllamaEmbeddingProvider(EmbeddingProvider):
             embs = data.get("embeddings")
             if isinstance(embs, list) and embs and isinstance(embs[0], list):
                 vec = [float(x) for x in embs[0]]
+                if len(vec) != self.dim:
+                    return None
                 return pack_float32_vector(vec)
             emb = data.get("embedding")
             if isinstance(emb, list) and emb:
-                return pack_float32_vector([float(x) for x in emb])
+                vec = [float(x) for x in emb]
+                if len(vec) != self.dim:
+                    return None
+                return pack_float32_vector(vec)
         except Exception:
             return None
         return None

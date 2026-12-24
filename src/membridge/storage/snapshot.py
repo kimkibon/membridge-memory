@@ -43,7 +43,7 @@ def build_state_snapshot(state_conn: Any, *, now_ts: int | None = None) -> dict[
     memories: dict[str, dict[str, Any]] = {}
     for r in state_conn.execute(
         "SELECT id, status, trust_level, importance, pinned, taint_flags_json, is_stale, "
-        "confirm_count, last_confirmed_at, updated_at, access_count, last_accessed_at "
+        "confirm_count, last_confirmed_at, updated_at, access_count, last_accessed_at, decision_json "
         "FROM memory_state"
     ).fetchall():
         memories[str(r["id"])] = {
@@ -58,6 +58,7 @@ def build_state_snapshot(state_conn: Any, *, now_ts: int | None = None) -> dict[
             "updated_at": int(r["updated_at"]),
             "access_count": int(r["access_count"]),
             "last_accessed_at": r["last_accessed_at"],
+            "decision_json": str(r["decision_json"] or "{}"),
         }
 
     tombstones = [

@@ -9,6 +9,7 @@ import time
 from typing import Any, Literal, Optional
 
 from membridge.config import MemBridgePaths
+from membridge.decision import normalize_decision
 from membridge.daemon.transactions import (
     ConflictError,
     ScopeForbiddenError,
@@ -139,16 +140,29 @@ def append_wal_event(
     event_time: Optional[int] = None,
     valid_until: Optional[int] = None,
     edges: Optional[list[dict[str, Any]]] = None,
+    kind: str = "atom",
+    decision: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Pre-WAL 정제/마스킹 후 ~/.membridge/wal/stm_queue.jsonl에 1줄 기록."""
     sanitized, findings = sanitize_for_wal(text)
     now_ts = int(time.time())
+    raw_kind = str(kind).strip().lower()
+    if raw_kind not in ("atom", "decision"):
+        raise ValueError(f"Unsupported kind: {kind}")
+    rec_kind = raw_kind
+    rec_decision: dict[str, Any] = {}
+    if rec_kind == "decision":
+        if not isinstance(decision, dict):
+            raise ValueError("decision payload required for kind='decision'")
+        rec_decision = normalize_decision(decision)
     record = {
         "event_id": f"evt_{new_ulid()}",
         "session_id": session_id,
         "scope": scope,
         "role": role,
         "tainted": bool(tainted),
+        "kind": rec_kind,
+        "decision": rec_decision,
         "event_time": event_time if event_time is not None else now_ts,
         "valid_until": valid_until,
         "text": sanitized,
@@ -343,6 +357,7 @@ def finalize_turn_mutations(
                         valid_until=payload.get("valid_until"),
                         session_id=session_id,
                         event_id=user_event_id,
+                        decision=payload.get("decision") if isinstance(payload.get("decision"), dict) else None,
                         edges=payload_edges,
                     )
                     item_res: dict[str, Any] = {
@@ -460,24 +475,87 @@ def approve_pending_revision(
             return {"status": "invalid_payload", "field": "summary", "revision_id": revision_id}
         clean_sum, _ = sanitize_for_wal(str(payload["summary"]))
         clean_body, _ = sanitize_for_wal(str(payload.get("body", payload["summary"])))
+        # 사람이 명시 승인한 기억은 사용자의 승인으로 확정된 기억이므로 user_direct로 승격한다.
+        # (승인 후 recall이 세션을 다시 오염시키지 않도록 taint_flags도 비운다.)
+        approved_trust = "user_direct"
+        approved_kind = str(payload.get("kind") or "atom")
+        if approved_kind not in ("atom", "decision", "synthesis"):
+            approved_kind = "atom"
+        approved_decision: Optional[dict[str, Any]] = None
+        approved_syn_sources: list[dict[str, str]] = []
+        if approved_kind == "decision":
+            raw_decision = payload.get("decision")
+            if not isinstance(raw_decision, dict):
+                return {"status": "invalid_payload", "field": "decision", "revision_id": revision_id}
+            try:
+                approved_decision = normalize_decision(raw_decision)
+            except ValueError as exc:
+                return {
+                    "status": "invalid_payload",
+                    "field": "decision",
+                    "message": str(exc),
+                    "revision_id": revision_id,
+                }
+        elif approved_kind == "synthesis":
+            raw_srcs = payload.get("synthesis_sources")
+            if not isinstance(raw_srcs, list) or not raw_srcs:
+                return {
+                    "status": "invalid_payload",
+                    "field": "synthesis_sources",
+                    "revision_id": revision_id,
+                }
+            for item in raw_srcs:
+                if (
+                    not isinstance(item, dict)
+                    or not str(item.get("source_id") or "").strip()
+                    or not str(item.get("source_hash") or "").strip()
+                ):
+                    return {
+                        "status": "invalid_payload",
+                        "field": "synthesis_sources",
+                        "revision_id": revision_id,
+                    }
+                approved_syn_sources.append(
+                    {
+                        "source_id": str(item["source_id"]).strip(),
+                        "source_hash": str(item["source_hash"]).strip(),
+                    }
+                )
         draft = MemoryDraft(
             scope=scope,
             summary=clean_sum,
             body=clean_body,
-            kind=str(payload.get("kind", "atom")),  # type: ignore[arg-type]
-            atom_type=payload.get("atom_type", "semantic"),
-            trust_level="user_direct",
+            kind=approved_kind,  # type: ignore[arg-type]
+            atom_type="semantic" if approved_kind == "atom" else None,
+            trust_level=approved_trust,  # type: ignore[arg-type]
+            taint_flags=[],
             importance=importance,
             event_time=payload.get("event_time"),
             valid_until=payload.get("valid_until"),
             edges=approve_edges,
+            decision=approved_decision,
+            synthesis_sources=approved_syn_sources,
         )
-        res = tx.commit_add(
-            draft,
-            idempotency_key=f"approve_{revision_id}",
-            source_channel="cli",
-            event_id=payload.get("source_event_id"),
-        )
+        try:
+            res = tx.commit_add(
+                draft,
+                idempotency_key=f"approve_{revision_id}",
+                source_channel="cli",
+                event_id=payload.get("source_event_id"),
+            )
+        except ValueError as exc:
+            if str(exc).startswith("SYNTHESIS_SOURCE"):
+                tx.state_conn.execute(
+                    "UPDATE pending_revisions SET status = 'expired', resolved_at = ?, "
+                    "candidate_payload_json = '{}' WHERE revision_id = ?",
+                    (now_ts, revision_id),
+                )
+                return {
+                    "status": "STALE_REVISION",
+                    "reason": str(exc),
+                    "revision_id": revision_id,
+                }
+            raise
         outcome["memory_id"] = res.memory_id
         outcome["scope"] = scope
     elif action == "PIN" and target_id is not None:
@@ -508,18 +586,37 @@ def approve_pending_revision(
         clean_sum, _ = sanitize_for_wal(str(payload["new_summary"]))
         clean_body, _ = sanitize_for_wal(str(payload["new_body"]))
         clean_reason, _ = sanitize_for_wal(str(row["reason"]))
-        res = tx.revise_memory(
-            request_id=f"approve_{revision_id}",
-            target_id=target_id,
-            new_summary=clean_sum,
-            new_body=clean_body,
-            reason=clean_reason,
-            allowed_scopes=allowed_scopes,
-            trust_level="user_direct",
-            valid_until=payload.get("valid_until"),
-            source_channel="cli",
-            edges=approve_edges,
-        )
+        rev_decision = payload.get("decision")
+        if rev_decision is not None and not isinstance(rev_decision, dict):
+            return {
+                "status": "invalid_payload",
+                "field": "decision",
+                "revision_id": revision_id,
+            }
+        try:
+            res = tx.revise_memory(
+                request_id=f"approve_{revision_id}",
+                target_id=target_id,
+                new_summary=clean_sum,
+                new_body=clean_body,
+                reason=clean_reason,
+                allowed_scopes=allowed_scopes,
+                trust_level="user_direct",
+                taint_flags=[],
+                decision=rev_decision,
+                valid_until=payload.get("valid_until"),
+                source_channel="cli",
+                edges=approve_edges,
+            )
+        except ValueError as exc:
+            if str(exc).startswith("INVALID_DECISION") or "decision update" in str(exc):
+                return {
+                    "status": "invalid_payload",
+                    "field": "decision",
+                    "message": str(exc),
+                    "revision_id": revision_id,
+                }
+            raise
         outcome["new_id"] = res.memory_id
         outcome["scope"] = target_scope
     elif action == "EDGE_ADD" and target_id is not None:
@@ -567,3 +664,65 @@ def approve_pending_revision(
         (now_ts, revision_id),
     )
     return outcome
+
+
+def reject_pending_revision(
+    tx: TransactionManager,
+    *,
+    revision_id: str,
+    allowed_scopes: Optional[set[str]] = None,
+    reason: Optional[str] = None,
+) -> dict[str, Any]:
+    """승인 대기 리비전을 거절(rejected) 처리하고 후보 payload를 0바이트 수준으로 비운다."""
+    row = tx.state_conn.execute(
+        "SELECT revision_id, action, target_id, status, candidate_payload_json, reason "
+        "FROM pending_revisions WHERE revision_id = ?",
+        (revision_id,),
+    ).fetchone()
+    if row is None:
+        return {"status": "not_found", "revision_id": revision_id}
+    if str(row["status"]) != "pending":
+        return {
+            "status": "already_resolved",
+            "revision_id": revision_id,
+            "current_status": str(row["status"]),
+        }
+    scope: Optional[str] = None
+    target_id = row["target_id"]
+    if target_id:
+        trow = tx.state_conn.execute(
+            "SELECT scope FROM memory_state WHERE id = ?", (target_id,)
+        ).fetchone()
+        if trow is not None:
+            scope = str(trow["scope"])
+    if scope is None:
+        try:
+            payload = json.loads(str(row["candidate_payload_json"] or "{}"))
+            scope = str(payload.get("scope") or "") or None
+        except Exception:
+            scope = None
+    if allowed_scopes is not None and scope is not None and scope not in allowed_scopes:
+        raise PermissionError(f"FORBIDDEN_SCOPE: {scope}")
+    now_ts = int(time.time())
+    tx.state_conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = tx.state_conn.execute(
+            "UPDATE pending_revisions SET status = 'rejected', resolved_at = ?, candidate_payload_json = '{}' "
+            "WHERE revision_id = ? AND status = 'pending'",
+            (now_ts, revision_id),
+        )
+        if cur.rowcount != 1:
+            tx.state_conn.execute("ROLLBACK")
+            return {"status": "already_resolved", "revision_id": revision_id}
+        tx.state_conn.execute("COMMIT")
+    except Exception:
+        tx.state_conn.execute("ROLLBACK")
+        raise
+    out = {
+        "status": "rejected",
+        "revision_id": revision_id,
+        "action": str(row["action"]),
+        "scope": scope,
+        "reason": reason or "rejected by operator",
+    }
+    return out

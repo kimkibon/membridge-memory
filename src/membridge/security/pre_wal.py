@@ -27,6 +27,10 @@ _SENSITIVE_KW_RE = re.compile(
     re.IGNORECASE,
 )
 _ALNUM_CANDIDATE_RE = re.compile(r"\b[A-Za-z0-9+/_=-]{24,}\b")
+# MemBridge 내부 ID(ULID 기반)는 고엔트로피 시크릿이 아니므로 마스킹 대상에서 제외한다.
+_INTERNAL_ID_RE = re.compile(
+    r"^(?:mem|dec|syn|moc|skl|rev|evt|sess)_[0-9A-Za-z]{16,40}$"
+)
 
 
 def shannon_entropy(value: str) -> float:
@@ -90,6 +94,9 @@ def mask_secrets(text: str) -> tuple[str, list[str]]:
     def _repl_entropy(m: re.Match[str]) -> str:
         token = m.group(0)
         if token.startswith("REDACTED"):
+            return token
+        if _INTERNAL_ID_RE.match(token):
+            # [dec_01MAJ...] 같은 내부 기억/이벤트/리비전 ID 인용은 마스킹하지 않는다
             return token
         if _HEX_CANDIDATE_RE.fullmatch(token):
             return token
