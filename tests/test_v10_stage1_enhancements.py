@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import subprocess
 import sys
@@ -42,6 +43,10 @@ class TestToolAnnotations(unittest.TestCase):
             self.daemon.close()
             self.tmp.cleanup()
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("mcp") is not None,
+        "mcp optional dependency not installed (stdlib-only CI path)",
+    )
     def test_mcp_tool_annotations(self) -> None:
         mcp = create_mcp_server(
             run_dir=self.paths.run_dir, project_id="A", agent_id="tester"
