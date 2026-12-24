@@ -105,6 +105,7 @@ membridged --home ~/.membridge
 membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
           rebuild-state | purge <id> | pin <id> | unpin <id>
           status | review (TTY) | ingest --source-ref <ref> [--file|--text]
+          service {install,status,uninstall} [--dry-run] [--windows-method startup|schtasks]
           approve <revision_id> --scope <scope> | quarantine {list|import|discard}
           synthesize --scope <scope> [--dry-run] | eval <dataset.json> [--source active|archive|both]
 ```
@@ -119,7 +120,28 @@ membridge init-token | verify | reconcile | flush-wal | gc | reindex [--dry-run]
 ### 로컬 커넥터·자동 기동
 
 - `connectors/watch_notes.py`: 로컬 마크다운/텍스트 폴더(Obsidian vault 등) 신규·변경 파일을 SHA-256 `source_ref` 중복 방지와 마스킹 적재로 `membridge ingest`에 연결(`connectors/README.md`).
-- `scripts/service_setup.py install|status|uninstall [--dry-run]`: Windows 시작프로그램/작업 스케줄러, macOS launchd, Linux systemd --user 로그인 자동 기동 설정(표준 라이브러리만 사용).
+- `membridge service install|status|uninstall [--dry-run]`: Windows 시작프로그램/작업 스케줄러, macOS launchd, Linux systemd --user 로그인 자동 기동 설정(표준 라이브러리만 사용; `scripts/service_setup.py`와 동일 로직).
+
+### 100% 로컬 Ollama 설정 예시
+
+```yaml
+embedding:
+  provider: "ollama"
+  model_id: "bge-m3"        # dim 1024
+  dim: 1024
+  base_url: "http://127.0.0.1:11434"   # /api/embed 자동 사용
+judge:
+  mode: "ollama"            # openai_compatible 경로 활성화 (mode 필수)
+  provider: "ollama"
+  model_id: "qwen2.5:7b"
+  base_url: "http://127.0.0.1:11434"   # /v1/chat/completions 로 자동 정규화
+  daily_token_limit: 200000
+  timeout_seconds: 60
+  max_retries: 2
+  wal_flush_interval_seconds: 15
+taint:
+  idle_ttl_seconds: 0       # 유휴 taint 자동 해제 비활성
+```
 
 ### 검색 품질 평가 (`membridge eval`)
 

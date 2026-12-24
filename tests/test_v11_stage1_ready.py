@@ -19,7 +19,8 @@ from pathlib import Path
 from unittest import mock
 
 from membridge.cli.main import app as cli_app, run_review
-from membridge.config import MemBridgeConfig, MemBridgePaths, TaintConfig
+from membridge.config import JudgeConfig, MemBridgeConfig, MemBridgePaths, TaintConfig
+from membridge.daemon.llm_judge import LLMJudge
 from membridge.daemon.core import MemBridgeDaemon
 from membridge.daemon.ipc import MemBridgeIPCClient, MemBridgeIPCServer
 from membridge.evaluation import load_eval_suite, run_corpus_eval
@@ -357,6 +358,31 @@ class TestStatusAndReviewCLI(Stage1Base):
             code = cli_app(["--home", str(self.paths.home), "review"])
         self.assertEqual(code, 2)
         self.assertIn("REVIEW_REQUIRES_TTY", buf.getvalue())
+
+    def test_service_cli_dry_run_and_ollama_judge_endpoint(self) -> None:
+        code, out = self._run_cli(
+            [
+                "--home", str(self.paths.home), "service", "install", "--dry-run",
+                "--platform", "linux", "--user-home", str(self.root / "user"),
+                "--membridged", "/opt/membridge/membridged",
+            ]
+        )
+        self.assertEqual(code, 0, msg=out)
+        data = json.loads(out)
+        self.assertTrue(data["dry_run"])
+        self.assertTrue(str(data["service_file"]).endswith("membridge.service"))
+        self.assertIn("ExecStart=/opt/membridge/membridged --home", data["content"])
+
+        judge = LLMJudge(
+            JudgeConfig(
+                mode="ollama",
+                provider="ollama",
+                model_id="qwen2.5:7b",
+                base_url="http://127.0.0.1:11434",
+            ),
+            self.daemon.state_conn,
+        )
+        self.assertEqual(judge._endpoint(), "http://127.0.0.1:11434/v1/chat/completions")
 
 
 class TestEvalIPCAdminAndDataset(Stage1Base):

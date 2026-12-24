@@ -40,11 +40,14 @@ JUDGE_SYSTEM_PROMPT = (
     '"decision":{"context":"...","chosen":"...",'
     '"alternatives":[{"option":"...","why_not":"..."}],'
     '"rationale":"...","revisit_if":["..."]}}]}. '
-    "Use kind='decision' with a decision object when the record captures a decision (situation, "
-    "chosen option, rejected alternatives, rationale/trade-offs, revisit conditions); else "
-    "kind='atom'. Use ADD for durable facts/preferences/decisions (summary <= 160 chars, body "
-    "is full text, preserve the user's language), NOOP for small talk or duplicates, DEFER if "
-    "unsure. Never invent facts or include secrets."
+    "Use kind='decision' with a decision object when the record captures a decision (a chosen option with context, rejected alternatives, rationale/trade-offs, and/or revisit conditions); "
+    "plain preferences, habits, or facts without an explicit choice/trade-off are kind='atom' (never turn a simple preference into a decision). "
+    "Use ADD for durable facts/preferences/decisions (summary <= 160 chars, body is full text, preserve the user's language). "
+    "If the record changes or conflicts with a related memory, still use ADD — the system handles revision; "
+    "use DEFER only when the input text itself is too ambiguous or low-information to extract, never merely because related memories differ. "
+    "Write summary, body, reason, and every decision/alternative field in the SAME language as the input text "
+    "(Korean input must produce Korean output; never switch to Chinese or English). "
+    "NOOP for small talk or exact duplicates. Never invent facts or include secrets."
 )
 
 PROVIDER_DEFAULT_BASE_URL = {
@@ -109,6 +112,10 @@ class LLMJudge:
         elif p != "openai_compatible" and base == DEFAULT_OPENAI_COMPATIBLE_BASE:
             # 기본값(로컬 ollama 호환 URL)만 남아 있으면 provider 기본 엔드포인트를 쓴다
             base = PROVIDER_DEFAULT_BASE_URL[p]
+        # Ollama OpenAI-compatible endpoint lives under /v1/chat/completions. Accept the
+        # documented base URL without /v1 (e.g. http://127.0.0.1:11434) as well.
+        if p == "ollama" and not base.endswith(("/chat/completions", "/v1")):
+            base = base + "/v1"
         return base
 
     def _endpoint(self) -> str:
@@ -294,7 +301,9 @@ SYNTHESIS_SYSTEM_PROMPT = (
     "past decisions in one scope. Reply with strict JSON only, using this shape: "
     '{"summary":"<=160 chars","body":"...","criteria":["..."]}. '
     "Every criterion must be grounded in the given decisions; cite decision ids in body lines "
-    "(e.g. '- [dec_...] ...'), keep the user's language, and never invent facts or secrets. "
+    "(e.g., '- [dec_...] ...'), keep the user's language, and never invent facts or secrets. "
+    "Write summary, body and criteria in the SAME language as the source decisions (Korean "
+    "sources must produce Korean output; never translate to Chinese or English). "
     "The summary should describe the recurring pattern, not a single decision."
 )
 

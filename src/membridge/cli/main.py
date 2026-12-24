@@ -350,6 +350,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ingest.add_argument("--text", default=None, help="Inline content")
     p_ingest.add_argument("--file", dest="file_path", default=None, help="Read content from file")
     p_ingest.add_argument("content", nargs="?", default=None, help="Optional positional content")
+    p_service = sub.add_parser("service", help="Install/login-auto-start/status membridged OS service")
+    svc_sub = p_service.add_subparsers(dest="service_action", required=True)
+    for svc_action in ("install", "uninstall", "status"):
+        sp = svc_sub.add_parser(svc_action)
+        sp.add_argument("--platform", default="auto", choices=("auto", "windows", "macos", "linux"))
+        sp.add_argument("--user-home", default=None)
+        sp.add_argument("--membridged", default=None)
+        sp.add_argument("--windows-method", default="startup", choices=("startup", "schtasks"))
+        sp.add_argument("--dry-run", action="store_true")
     sub.add_parser("gc", help="Run expiration and active-limit GC across all scopes")
     sub.add_parser("rebuild-state", help="Rebuild state.db and index.db from Vault + state_events.jsonl")
     p_reindex = sub.add_parser("reindex", help="Rebuild index.db with the current embedding provider/model (daemon stopped)")
@@ -432,6 +441,25 @@ def app(argv: Optional[list[str]] = None) -> int:
 
     if args.command == "review":
         return run_review(paths, approve_token=args.approve_token)
+
+    if args.command == "service":
+        from membridge.service_setup import run_setup as run_service_setup
+
+        try:
+            res = run_service_setup(
+                args.service_action,
+                platform=args.platform,
+                home=paths.home,
+                user_home=Path(args.user_home) if args.user_home else None,
+                membridged=args.membridged,
+                windows_method=args.windows_method,
+                dry_run=bool(args.dry_run),
+            )
+        except Exception as exc:
+            print(json.dumps({"error": "SERVICE_SETUP_ERROR", "message": str(exc)}, ensure_ascii=False))
+            return 2
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
 
     if args.command == "status":
         try:

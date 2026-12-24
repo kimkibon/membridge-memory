@@ -61,7 +61,10 @@ class TestV11JudgeAndReindex(unittest.TestCase):
         d.close()
 
         # 설정을 다른 모델/차원으로 변경 → 기존 인덱스 지문과 불일치 감지
-        self._write_config('embedding:\n  provider: ollama\n  model_id: bge-m3\n  dim: 768\n')
+        self._write_config(
+            'embedding:\n  provider: ollama\n  model_id: bge-m3\n  dim: 768\n'
+            '  base_url: "http://127.0.0.1:9"\n  timeout_seconds: 1\n'
+        )
         d2 = self._daemon()
         try:
             self.assertTrue(d2.reindex_required)
