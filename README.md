@@ -30,6 +30,7 @@ MemBridge는 **비서형 AI**가 사용자를 이해하도록 만드는 장기�
 - **복구·무결성**: `state_events.jsonl` 줄별 SHA-256, `state_snapshot.json` schema 2 체크섬(손상/다운그레이드 시 아카이브 폴백), tombstone 사이드카, `rebuild-state` 오프라인 복구. 손상된 WAL 줄은 `stm_queue.corrupt.jsonl`로 격리하고, purge 시 해당 기억을 만든 WAL 원문 줄과 `judge_queue` 레코드까지 제거하며, 소비 완료된 WAL은 1 MiB(`judge.wal_rotate_bytes`)에서 회전합니다. 부팅 reconcile이 active·archive 색인을 모두 대사합니다.
 - **보안**: Pre-WAL 시크릿 마스킹, 오염(taint) 전파, pinned 대상·오염 세션의 `hard_hitl` 승인 격리, 세션 스코프 격리, admin 토큰 기반 관리자 RPC. `remember`는 기본 `role="agent"`(`agent_generated`, 휴리스틱 모드에서 승인 대기)이며 사용자 발화를 옮길 때만 `role="user"`(`user_direct`)를 명시합니다.
 - **Judge 3모드**: `heuristic`(기본) / `host`(에이전트가 직접 판단해 제출) / `openai_compatible`(OpenAI 호환 API, `provider: openai_compatible|ollama|openai|gemini`, 관련 기억 top-5 컨텍스트 동봉, 일일 토큰 예산·타임아웃·지수 백오프 재시도). **실패 정책(DEFER)**: 예산 초과·호출 실패·깨진 출력은 저품질 `heuristic` 요약을 커밋하지 않고 원문을 `deferred_judge` 대기열에 보존하며(state schema v6, WAL 회전과 무관), `membridge flush-wal --retry-deferred [--limit N]`로 재판정합니다. `meta.judge_deferred_count`로 노출됩니다.
+- **판단 기준 합성 (`kind="synthesis"`, 3단계)**: 스코프의 활성 결정(비오염·비외부)에서 반복 판단 기준을 합성합니다(`membridge synthesize --scope ... [--dry-run]`). heuristic은 결정들에 2건 이상 반복 등장하는 기준어를 결정론적으로 추출하고, LLM 모드(`judge.mode=openai_compatible`)는 같은 provider·토큰 예산을 재사용하며 실패 시 heuristic 폴백 없이 `deferred`를 반환합니다. 결과는 `kind='synthesis'` 승인 대기(`batch_digest`)로만 저장되고, 승인 시 `synthesis_sources`(소스 결정+빌드 시 해시)·`derived_from` 엣지·Vault frontmatter가 남아 근거 추적이 가능합니다. 소스가 개정/폐기/삭제되면 합성은 `is_stale`로 표시되며 프로필 `CORE_PROFILE.md`의 "Judgment Criteria (synthesis)" 섹션에 반영됩니다. `scripts/eval_synthesis.py`로 CI 게이트합니다.
 - **임베딩 모델 변경 감지**: 인덱스에 모델/차원 지문을 저장하고 불일치 시 `reindex_required`로 알리며, `membridge reindex`로 블루-그린 재색인합니다.
 
 ## 요구 사항
@@ -146,6 +147,23 @@ membridge --home ~/.membridge flush-wal --retry-deferred --limit 50
 
 성공한 재판정은 대기열 행과 `DEFER` 원장 마커를 지우고, 실패는 `attempts`/`last_error`만 갱신합니다. `host` 모드에서 에이전트가 `DEFER`로 제출한 레코드도 같은 대기열에 보존되며, 재판정 시 `judge_queue`로 다시 올라갑니다.
 
+## 판단 기준 합성 (`synthesize`, 3단계)
+
+스코프의 결정 기억들에서 반복되는 판단 기준(선택·근거·재검토 조건)을 합성해 `kind="synthesis"` 기억으로 승격합니다.
+
+```bash
+membridge --home ~/.membridge synthesize --scope project/my-project --dry-run   # 미리보기
+membridge --home ~/.membridge synthesize --scope project/my-project             # 승인 대기(batch_digest)
+membridge --home ~/.membridge approve <revision_id> --scope project/my-project  # 사람 승인 후 커밋
+```
+
+- **소스**: 같은 스코프의 활성 `decision` 중 `external_untrusted`·오염(taint) 기억은 제외, 최대 12건(오래된 것보다 중요도·최신순).
+- **생성**: `heuristic` 모드(기본)는 2건 이상 결정에 반복 등장하는 기준어를 추출하고 각 결정 id를 본문에 인용합니다. `openai_compatible` 모드는 Judge의 provider·토큰 예산·재시도를 재사용하며, 실패·깨진 출력은 heuristic으로 대체하지 않고 `status: deferred`를 반환합니다.
+- **중복 방지**: 같은 소스 집합으로 이미 활성 합성이 있으면 `skipped/UP_TO_DATE`로 건너뜁니다.
+- **승인**: 합성은 `pending_revisions`(tier `batch_digest`)에만 저장됩니다. 승인 시 `synthesis_sources`(소스 id+빌드 시 해시), `derived_from` 엣지, Vault frontmatter `synthesis_sources`가 기록되고, 소스가 바뀌면 승인 시 `STALE_REVISION`으로 만료됩니다.
+- **추적·갱신**: 소스 결정을 `revise`/`retire`/`purge`하면 합성에 `is_stale=1`이 전파되고 프로필에 `(stale)`으로 표시됩니다. 승인된 합성은 `CORE_PROFILE.md`의 `## Judgment Criteria (synthesis)` 섹션에 렌더링됩니다(토큰 예산 초과 시 절단).
+- CLI `synthesize`/`approve`는 `--approve-token`(admin token)이 필요하며, 실행 중 데몬이 있으면 admin RPC(`admin_synthesize`)로 위임됩니다.
+
 ## 임베딩과 `reindex`
 
 `embedding.provider`를 바꾸거나 `model_id`/`dim`을 바꾸면 기존 `index.db` 벡터와 맞지 않을 수 있습니다. MemBridge는 인덱스에 임베딩 지문(`model_id`, `dim`, `provider`)을 저장하고, 현재 설정과 다르면 모든 MCP 응답의 `meta.reindex_required = true`, `verify`/부팅 리포트의 `reindex_required = true`로 알립니다.
@@ -187,6 +205,7 @@ tests/                         # 단위/회귀 테스트 (unittest, stdlib-only 
 scripts/eval_retrieval.py      # 검색 품질 평가 하네스 (scripts/eval/ 골든셋)
 scripts/eval_decisions.py      # 결정 kind 회수·필드 회수율 평가 하네스
 scripts/eval_judge.py          # LLM Judge 추출 파이프라인 평가(스크립트 mock LLM)
+scripts/eval_synthesis.py      # 3단계 합성 파이프라인 평가(heuristic + 스크립트 mock LLM)
 docs/ARCHITECTURE.md           # 영문 아키텍처 요약
 docs/design/                   # 최신 설계 문서 (Markdown + DOCX 원본)
 .github/workflows/             # CI 및 릴리스 워크플로
@@ -202,6 +221,7 @@ python -m pytest tests -q
 python scripts/eval_retrieval.py --min-recall5 0.9
 python scripts/eval_decisions.py --min-recall5 0.9 --min-field 0.9
 python scripts/eval_judge.py --min-accuracy 0.9 --min-field 0.9
+python scripts/eval_synthesis.py --min-accuracy 0.9 --min-criteria 0.9 --min-citations 0.9
 ```
 
 로컬 배포 빌드:

@@ -12,7 +12,11 @@ from typing import Any, Optional
 from membridge.config import MemBridgeConfig, MemBridgePaths, load_config
 from membridge.decision import compose_index_body, parse_decision_json
 from membridge.daemon.consolidator import JudgeFn, WALConsolidator
-from membridge.daemon.llm_judge import create_llm_judge
+from membridge.daemon.llm_judge import (
+    SynthesisDeferError,
+    create_llm_judge,
+    create_llm_synthesizer,
+)
 from membridge.daemon.profile_renderer import render_affected_profiles, render_core_profile
 from membridge.daemon.transactions import EmbeddingReindexError, TransactionManager
 from membridge.retrieval.embeddings import EmbeddingProvider, create_embedding_provider
@@ -21,6 +25,12 @@ from membridge.storage.index_db import connect_index_db, move_to_archive_index, 
 from membridge.storage.snapshot import compact_events, verify_snapshot
 from membridge.storage.state_db import append_state_event, connect_state_db
 from membridge.storage.vault import init_vault, parse_vault_markdown, sha256_file
+from membridge.synthesis import (
+    MIN_SYNTHESIS_SOURCES,
+    collect_synthesis_sources,
+    existing_synthesis_source_sets,
+    heuristic_synthesize,
+)
 
 
 class MemBridgeDaemon:
@@ -92,6 +102,9 @@ class MemBridgeDaemon:
         else:
             self.judge_mode = "heuristic"
             self.consolidator = WALConsolidator(self.tx, **wal_kw)
+
+        # cycle 3: 합성 워커용 LLM synthesizer (Judge와 동일 provider/budget 정책, heuristic 모드면 None)
+        self.synthesizer = create_llm_synthesizer(self.config.judge, self.state_conn)
 
         # v0.11: 인덱스 임베딩 지문 vs 현재 설정 비교 → 불일치 시 reindex_required
         self._refresh_embedding_status()
@@ -234,6 +247,101 @@ class MemBridgeDaemon:
 
     def deferred_judge_count(self) -> int:
         return self.consolidator.deferred_count()
+
+    def synthesize(
+        self, scope: str, *, dry_run: bool = False, limit: int = 0
+    ) -> dict[str, Any]:
+        """cycle 3 (3단계): 스코프의 결정들에서 반복 판단 기준을 합성해 승인 대기로 올린다.
+
+        - 소스: 같은 스코프의 활성 결정 중 비오염·비외부(external_untrusted 제외), 최대 limit(기본 12).
+        - heuristic 모드: 반복 등장 기준어를 결정론적으로 추출(2건 이상 결정에 나타난 단어).
+        - LLM 모드: Judge provider/budget를 재사용. 실패 시 heuristic 폴백 없이 deferred 반환.
+        - 결과는 kind='synthesis' pending_revisions(batch_digest)로만 저장되며,
+          `membridge approve <revision_id> --scope <scope>`로 승인해야 프로필에 반영된다.
+        """
+        scope = str(scope or "").strip()
+        if not scope:
+            raise ValueError("scope is required")
+        src_limit = int(limit) if int(limit) > 0 else 12
+        sources = collect_synthesis_sources(self.state_conn, scope, limit=src_limit)
+        if len(sources) < MIN_SYNTHESIS_SOURCES:
+            return {
+                "status": "skipped",
+                "reason": "NOT_ENOUGH_SOURCES",
+                "scope": scope,
+                "source_count": len(sources),
+                "min_sources": MIN_SYNTHESIS_SOURCES,
+            }
+        source_refs = [
+            {"source_id": s["id"], "source_hash": s["content_hash"]} for s in sources
+        ]
+        source_ids = {s["id"] for s in sources}
+        for syn_id, existing_ids in existing_synthesis_source_sets(
+            self.state_conn, scope
+        ).items():
+            if existing_ids == source_ids:
+                return {
+                    "status": "skipped",
+                    "reason": "UP_TO_DATE",
+                    "scope": scope,
+                    "synthesis_id": syn_id,
+                    "source_count": len(sources),
+                }
+        synth_kind = "heuristic"
+        candidate = None
+        if self.synthesizer is not None:
+            synth_kind = "llm"
+            try:
+                candidate = self.synthesizer(scope, sources)
+            except SynthesisDeferError as exc:
+                # LLM 합성 실패 시 저품질 heuristic으로 대체하지 않는다(Judge 실패 정책과 동일)
+                return {
+                    "status": "deferred",
+                    "reason": exc.reason,
+                    "scope": scope,
+                    "synthesizer": synth_kind,
+                    "source_count": len(sources),
+                }
+        else:
+            candidate = heuristic_synthesize(scope, sources)
+        if candidate is None:
+            return {
+                "status": "skipped",
+                "reason": "NO_PATTERN",
+                "scope": scope,
+                "synthesizer": synth_kind,
+                "source_count": len(sources),
+            }
+        result: dict[str, Any] = {
+            "status": "preview" if dry_run else "queued_for_approval",
+            "scope": scope,
+            "synthesizer": synth_kind,
+            "candidate": candidate.to_dict(),
+            "sources": [{"id": s["id"], "summary": s["summary"]} for s in sources],
+            "source_count": len(sources),
+        }
+        if dry_run:
+            return result
+        payload = {
+            "scope": scope,
+            "kind": "synthesis",
+            "summary": candidate.summary,
+            "body": candidate.body,
+            "importance": candidate.importance,
+            "synthesis_sources": source_refs,
+            "confidence": candidate.confidence,
+        }
+        rev_id = enqueue_pending_revision(
+            self.state_conn,
+            tier="batch_digest",
+            action="ADD",
+            target_id=None,
+            candidate_payload=payload,
+            reason="synthesis: recurring judgment criteria",
+        )
+        result["revision_id"] = rev_id
+        result["tier"] = "batch_digest"
+        return result
 
     def compact_events(self, *, force: bool = False, rotate: bool = True) -> dict[str, Any]:
         """v0.6: 이벤트 스냅샷/로테이션. writer lock 또는 단일 스레드 상태에서 호출해야 한다."""

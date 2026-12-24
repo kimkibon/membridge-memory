@@ -37,11 +37,13 @@
 3. Judge가 제안하는 edges(contradicts/derived_from/depends_on) 허용 범위와 검증 규칙 — cycle 2에서 **record-only 유지**로 결정(LLM 제안 edges는 계속 무시). 재검토 시 별도 사이클.
 4. ingest 커넥터와 `domain/*`/assistant 모드는 2단계 범위인지 3단계인지(현재 후보 백로그).
 5. 2단계 완료 기준의 정량 수치(골든셋 크기·recall 목표) 합의.
+6. 3단계 합성 정책(cycle 3 GUESS 채택분 재검토): 소스 범위(결정만 vs pinned 포함), 승인 tier(`batch_digest`), 자동 주기 합성 여부, LLM 합성 품질 기준선.
 
 ## 구현 현황
 
 - cycle 1: `kind='decision'`이 1급 기억이 됨. 결정 필드(`chosen` 필수, `context`, `alternatives[{option, why_not}]`, `rationale`, `revisit_if[]`)는 Pre-WAL 마스킹·길이 제한(`src/membridge/decision.py`) 후 `memory_state.decision_json`과 Vault frontmatter에 저장되고 FTS 본문에 합쳐진다. `recall_index`/`get_memory`는 결정 항목에 `decision`을 함께 반환한다. 평가: `scripts/eval_decisions.py` recall@1/@5 100%, 필드 회수 25/25.
 - cycle 2: LLM Judge v2 — `provider`(openai_compatible/ollama/openai/gemini, `mode` 별칭 포함) 기본 엔드포인트·키 환경변수, 판정 프롬프트에 같은 스코프+`global/user` 관련 기억 top-5 마스킹 컨텍스트, 지수 백오프 재시도. 실패 정책 A: `JudgeDeferError` → `deferred_judge`(스키마 v6)에 원문 보존(WAL 회전 무관) → `membridge flush-wal --retry-deferred [--limit N]`(CLI/IPC) 재판정. host 모드 `DEFER` 제출도 같은 대기열 보존 후 재판정 시 `judge_queue`로 복귀. `meta.judge_deferred_count`·verify/reconcile 리포트에 노출. 평가: `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100%(committed 5/5, deferred 3/3), 필드 12/12.
+- cycle 3: 3단계 합성 워커 — `kind='synthesis'` 소스는 같은 스코프 활성 결정 중 비오염·비외부(`external_untrusted` 제외), 최대 12건. heuristic은 2건 이상 결정에 반복 등장하는 기준어를 추출하고 각 소스 id를 본문에 인용. LLM 모드(Judge provider·토큰 예산·재시도 공유)는 실패 시 heuristic 폴백 없이 `deferred`. 결과는 `pending_revisions`(`batch_digest`) 승인 대기로만 저장되고 승인 시 `synthesis_sources`(source_id+빌드 시 해시)·`derived_from` 엣지·Vault frontmatter가 기록된다. 소스 변경(revise/retire/purge) 시 `is_stale` 전파 및 프로필 `(stale)` 표시, `CORE_PROFILE.md`에 `## Judgment Criteria (synthesis)` 섹션(토큰 예산 내). CLI `synthesize --scope ... [--dry-run] [--limit N]`/IPC `admin_synthesize`는 admin token 필요. 평가: `scripts/eval_synthesis.py` 5/5 시나리오, criteria 8/8, citation 9/9.
 
 ## Out of scope (2단계에서 하지 않음)
 

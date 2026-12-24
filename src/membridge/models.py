@@ -39,5 +39,6 @@ class MemoryDraft:
     edges: list[EdgeInput] = field(default_factory=list)
     taint_flags: list[str] = field(default_factory=list)
     decision: Optional[dict[str, Any]] = None
+    synthesis_sources: list[dict[str, str]] = field(default_factory=list)
     logical_id: Optional[str] = None
     revision: int = 1

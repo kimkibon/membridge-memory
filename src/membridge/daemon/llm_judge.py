@@ -30,6 +30,7 @@ from membridge.daemon.consolidator import (
     default_heuristic_judge,
 )
 from membridge.security.pre_wal import sanitize_for_wal
+from membridge.synthesis import normalize_synthesis_candidate
 
 JUDGE_SYSTEM_PROMPT = (
     "You are a memory consolidation judge. Given one WAL record, decide what durable memory "
@@ -284,3 +285,134 @@ def create_llm_judge(
     if mode != "openai_compatible" or not str(config.model_id).strip():
         return None
     return LLMJudge(config, state_conn, index_conn=index_conn, provider=provider)
+
+
+SYNTHESIS_SYSTEM_PROMPT = (
+    "You synthesize a user's recurring decision criteria (judgment principles) from a list of "
+    "past decisions in one scope. Reply with strict JSON only, using this shape: "
+    '{"summary":"<=160 chars","body":"...","criteria":["..."]}. '
+    "Every criterion must be grounded in the given decisions; cite decision ids in body lines "
+    "(e.g. '- [dec_...] ...'), keep the user's language, and never invent facts or secrets. "
+    "The summary should describe the recurring pattern, not a single decision."
+)
+
+
+class SynthesisDeferError(RuntimeError):
+    """Raised when LLM synthesis fails; callers must not fall back to heuristic output."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class LLMSynthesizer:
+    """Cycle 3: LLM-backed synthesis reusing the Judge provider/budget/retry contract."""
+
+    def __init__(
+        self,
+        config: JudgeConfig,
+        state_conn: Any,
+        *,
+        provider: Optional[str] = None,
+        sleep: Callable[[float], None] = time.sleep,
+        backoff_base_seconds: float = 0.25,
+    ) -> None:
+        self.config = config
+        self.state_conn = state_conn
+        self._helper = LLMJudge(
+            config,
+            state_conn,
+            provider=provider,
+            sleep=sleep,
+            backoff_base_seconds=backoff_base_seconds,
+        )
+        self._sleep = sleep
+        self.backoff_base_seconds = float(backoff_base_seconds)
+
+    def provider(self) -> str:
+        return self._helper.provider()
+
+    def _call(self, user_content: str) -> tuple[str, int]:
+        body = {
+            "model": self.config.model_id,
+            "messages": [
+                {"role": "system", "content": SYNTHESIS_SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": 0,
+        }
+        headers = {"Content-Type": "application/json"}
+        key_env = self._helper._api_key_env()
+        if key_env:
+            api_key = os.environ.get(key_env, "")
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+        req = urllib.request.Request(
+            self._helper._endpoint(),
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(1, int(self.config.timeout_seconds))) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = str(data["choices"][0]["message"]["content"])
+        usage = data.get("usage") or {}
+        try:
+            tokens = int(usage.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            tokens = 0
+        if tokens <= 0:
+            tokens = max(1, (len(SYNTHESIS_SYSTEM_PROMPT) + len(user_content) + len(content)) // 4)
+        return content, tokens
+
+    def __call__(self, scope: str, sources: list[dict[str, Any]]) -> Any:
+        if not str(self.config.model_id).strip():
+            raise SynthesisDeferError("SYNTHESIS_MODEL_MISSING")
+        limit = int(self.config.daily_token_limit)
+        if limit <= 0 or self._helper._get_used() >= limit:
+            raise SynthesisDeferError("JUDGE_BUDGET_EXCEEDED")
+        decisions: list[dict[str, Any]] = []
+        for s in sources:
+            summary, _ = sanitize_for_wal(str(s.get("summary", ""))[:300])
+            decisions.append(
+                {
+                    "id": str(s.get("id", "")),
+                    "summary": summary,
+                    "decision": s.get("decision") or {},
+                    "importance": float(s.get("importance", 0.5)),
+                }
+            )
+        # 입력 요약/결정 필드는 저장 시점에 이미 Pre-WAL 마스킹된 값이므로 여기서 전체 JSON을 다시
+        # 마스킹하지 않는다(ULID 등 고엔트로피 ID가 REDACTED로 바뀌어 소스 인용이 깨지는 문제 방지).
+        user_content = json.dumps({"scope": scope, "decisions": decisions}, ensure_ascii=False)
+        attempts = max(0, int(self.config.max_retries)) + 1
+        last_error = "SYNTHESIS_CALL_FAILED"
+        for attempt in range(attempts):
+            try:
+                content, tokens = self._call(user_content)
+            except Exception as exc:
+                last_error = f"SYNTHESIS_CALL_FAILED: {type(exc).__name__}"
+            else:
+                self._helper._add_used(tokens)
+                try:
+                    return normalize_synthesis_candidate(LLMJudge._parse_content(content))
+                except Exception as exc:
+                    last_error = f"SYNTHESIS_PARSE_FAILED: {type(exc).__name__}"
+            if attempt < attempts - 1:
+                self._sleep(min(5.0, self.backoff_base_seconds * (2**attempt)))
+        raise SynthesisDeferError(last_error)
+
+
+def create_llm_synthesizer(
+    config: JudgeConfig,
+    state_conn: Any,
+) -> Optional[LLMSynthesizer]:
+    """Judge가 외부 LLM 모드(openai_compatible/별칭)이고 model_id가 있으면 LLMSynthesizer를 반환."""
+    mode = str(config.mode).strip().lower()
+    provider = str(getattr(config, "provider", "") or "openai_compatible").strip().lower() or "openai_compatible"
+    if mode in ("ollama", "openai", "gemini"):
+        provider = mode
+        mode = "openai_compatible"
+    if mode != "openai_compatible" or not str(config.model_id).strip():
+        return None
+    return LLMSynthesizer(config, state_conn, provider=provider)

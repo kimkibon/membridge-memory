@@ -479,9 +479,10 @@ def approve_pending_revision(
         payload_trust = str(payload.get("trust_level") or "user_direct")
         approved_trust = "external_untrusted" if payload_trust == "external_untrusted" else "user_direct"
         approved_kind = str(payload.get("kind") or "atom")
-        if approved_kind not in ("atom", "decision"):
+        if approved_kind not in ("atom", "decision", "synthesis"):
             approved_kind = "atom"
         approved_decision: Optional[dict[str, Any]] = None
+        approved_syn_sources: list[dict[str, str]] = []
         if approved_kind == "decision":
             raw_decision = payload.get("decision")
             if not isinstance(raw_decision, dict):
@@ -495,6 +496,31 @@ def approve_pending_revision(
                     "message": str(exc),
                     "revision_id": revision_id,
                 }
+        elif approved_kind == "synthesis":
+            raw_srcs = payload.get("synthesis_sources")
+            if not isinstance(raw_srcs, list) or not raw_srcs:
+                return {
+                    "status": "invalid_payload",
+                    "field": "synthesis_sources",
+                    "revision_id": revision_id,
+                }
+            for item in raw_srcs:
+                if (
+                    not isinstance(item, dict)
+                    or not str(item.get("source_id") or "").strip()
+                    or not str(item.get("source_hash") or "").strip()
+                ):
+                    return {
+                        "status": "invalid_payload",
+                        "field": "synthesis_sources",
+                        "revision_id": revision_id,
+                    }
+                approved_syn_sources.append(
+                    {
+                        "source_id": str(item["source_id"]).strip(),
+                        "source_hash": str(item["source_hash"]).strip(),
+                    }
+                )
         draft = MemoryDraft(
             scope=scope,
             summary=clean_sum,
@@ -507,13 +533,28 @@ def approve_pending_revision(
             valid_until=payload.get("valid_until"),
             edges=approve_edges,
             decision=approved_decision,
+            synthesis_sources=approved_syn_sources,
         )
-        res = tx.commit_add(
-            draft,
-            idempotency_key=f"approve_{revision_id}",
-            source_channel="cli",
-            event_id=payload.get("source_event_id"),
-        )
+        try:
+            res = tx.commit_add(
+                draft,
+                idempotency_key=f"approve_{revision_id}",
+                source_channel="cli",
+                event_id=payload.get("source_event_id"),
+            )
+        except ValueError as exc:
+            if str(exc).startswith("SYNTHESIS_SOURCE"):
+                tx.state_conn.execute(
+                    "UPDATE pending_revisions SET status = 'expired', resolved_at = ?, "
+                    "candidate_payload_json = '{}' WHERE revision_id = ?",
+                    (now_ts, revision_id),
+                )
+                return {
+                    "status": "STALE_REVISION",
+                    "reason": str(exc),
+                    "revision_id": revision_id,
+                }
+            raise
         outcome["memory_id"] = res.memory_id
         outcome["scope"] = scope
     elif action == "PIN" and target_id is not None:

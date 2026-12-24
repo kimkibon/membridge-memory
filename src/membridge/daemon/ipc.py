@@ -246,11 +246,23 @@ class MemBridgeIPCServer:
             return self.daemon.flush_wal()
         if method == "run_gc":
             return self.daemon.run_gc_all_scopes()
-        if method in ("admin_pin", "admin_unpin", "admin_purge", "admin_approve"):
+        if method in (
+            "admin_pin",
+            "admin_unpin",
+            "admin_purge",
+            "admin_approve",
+            "admin_synthesize",
+        ):
             self._require_admin(params)
             if method in ("admin_pin", "admin_unpin"):
                 return self.daemon.set_pinned(
                     str(params["memory_id"]), method == "admin_pin"
+                )
+            if method == "admin_synthesize":
+                return self.daemon.synthesize(
+                    str(params["scope"]),
+                    dry_run=bool(params.get("dry_run", False)),
+                    limit=int(params.get("limit", 0) or 0),
                 )
             if method == "admin_purge":
                 res = self.daemon.tx.purge_memory(str(params["memory_id"]))

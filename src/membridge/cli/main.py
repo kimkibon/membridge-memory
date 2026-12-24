@@ -110,6 +110,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_approve.add_argument("revision_id")
     p_approve.add_argument("--scope", required=True, help="Permitted project scope e.g. project/membridge")
 
+    p_syn = sub.add_parser(
+        "synthesize",
+        help="Synthesize recurring judgment criteria (kind=synthesis) from decisions; queues for approval",
+    )
+    p_syn.add_argument("--scope", required=True, help="Scope to synthesize e.g. project/membridge")
+    p_syn.add_argument("--dry-run", action="store_true", help="Preview the synthesis candidate without queuing")
+    p_syn.add_argument("--limit", type=int, default=0, help="Max decision sources (default 12)")
+
     p_quar = sub.add_parser("quarantine", help="Manage unregistered files in vault/_quarantine/")
     q_sub = p_quar.add_subparsers(dest="q_action", required=True)
     q_sub.add_parser("list", help="List quarantined files")
@@ -159,7 +167,7 @@ def app(argv: Optional[list[str]] = None) -> int:
         if delegated is not None:
             print(json.dumps(delegated, ensure_ascii=False, indent=2))
             return 0
-    if args.command in ("purge", "pin", "unpin", "approve"):
+    if args.command in ("purge", "pin", "unpin", "approve", "synthesize"):
         if not _verify_approve_token(
             home,
             args.approve_token,
@@ -177,9 +185,14 @@ def app(argv: Optional[list[str]] = None) -> int:
             return 2
 
     # v0.8(P1-1): 상주 데몬이 있으면 고위험 관리자 명령도 admin token 인증 RPC로 무중단 위임한다.
-    if args.command in ("purge", "pin", "unpin", "approve"):
+    if args.command in ("purge", "pin", "unpin", "approve", "synthesize"):
         admin_params: dict[str, Any] = {"admin_token": args.approve_token}
-        if args.command == "purge":
+        if args.command == "synthesize":
+            admin_params["scope"] = args.scope
+            admin_params["dry_run"] = bool(args.dry_run)
+            admin_params["limit"] = int(args.limit)
+            rpc_name = "admin_synthesize"
+        elif args.command == "purge":
             admin_params["memory_id"] = args.memory_id
             rpc_name = "admin_purge"
         elif args.command in ("pin", "unpin"):
@@ -283,6 +296,12 @@ def app(argv: Optional[list[str]] = None) -> int:
                 return 0
             if args.command == "unpin":
                 print(json.dumps(daemon.set_pinned(args.memory_id, False), ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "synthesize":
+                res = daemon.synthesize(
+                    args.scope, dry_run=bool(args.dry_run), limit=int(args.limit)
+                )
+                print(json.dumps(res, ensure_ascii=False, indent=2))
                 return 0
             if args.command == "approve":
                 res = approve_pending_revision(

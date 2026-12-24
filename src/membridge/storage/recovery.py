@@ -187,6 +187,22 @@ def rebuild_state_from_vault_and_events(
                         "VALUES (?, ?, ?, ?)",
                         (mid, str(e["target_id"]), str(e["relation"]), e.get("reason")),
                     )
+            fm_syn_sources = meta.get("synthesis_sources") or []
+            if kind == "synthesis" and isinstance(fm_syn_sources, list):
+                for item in fm_syn_sources:
+                    if isinstance(item, dict) and item.get("source_id"):
+                        src_id = str(item["source_id"])
+                        state_conn.execute(
+                            "INSERT OR REPLACE INTO synthesis_sources("
+                            "synthesis_id, source_id, source_hash_at_build, is_stale) "
+                            "VALUES (?, ?, ?, 0)",
+                            (mid, src_id, str(item.get("source_hash") or "")),
+                        )
+                        state_conn.execute(
+                            "INSERT OR IGNORE INTO memory_edges(source_id, target_id, relation, reason) "
+                            "VALUES (?, ?, 'derived_from', 'synthesis source')",
+                            (mid, src_id),
+                        )
             bodies[mid] = body
             scanned += 1
 

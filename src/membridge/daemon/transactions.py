@@ -147,6 +147,36 @@ class TransactionManager:
             self.state_conn.execute("DELETE FROM profile_changes WHERE version <= ?", (cutoff,))
         return new_ver
 
+    def _validate_synthesis_sources(
+        self, sources: Any, *, base_scope: str
+    ) -> list[dict[str, str]]:
+        """합성 소스 검증: 비어 있지 않고, 각 소스가 활성 상태이며 해시가 현재와 일치해야 한다."""
+        if not isinstance(sources, list) or not sources:
+            raise ValueError("synthesis_sources required for kind='synthesis'")
+        out: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in sources:
+            if not isinstance(item, dict):
+                raise ValueError("synthesis source must be an object")
+            source_id = str(item.get("source_id") or "").strip()
+            source_hash = str(item.get("source_hash") or "").strip()
+            if not source_id or not source_hash:
+                raise ValueError("synthesis source requires source_id and source_hash")
+            if source_id in seen:
+                continue
+            seen.add(source_id)
+            row = self.state_conn.execute(
+                "SELECT status, content_hash, kind FROM memory_state WHERE id = ?", (source_id,)
+            ).fetchone()
+            if row is None or row["status"] != "active":
+                raise ValueError(f"SYNTHESIS_SOURCE_MISSING: {source_id}")
+            if str(row["kind"]) == "synthesis":
+                raise ValueError(f"SYNTHESIS_SOURCE_INVALID: {source_id}")
+            if str(row["content_hash"]) != source_hash:
+                raise ValueError(f"SYNTHESIS_SOURCE_STALE: {source_id}")
+            out.append({"source_id": source_id, "source_hash": source_hash})
+        return out
+
     def _mark_synthesis_stale_for_source(self, source_id: str, now_ts: int) -> None:
         rows = self.state_conn.execute(
             "SELECT synthesis_id FROM synthesis_sources WHERE source_id = ?",
@@ -222,6 +252,11 @@ class TransactionManager:
         }
         if draft.kind == "decision" and draft.decision:
             frontmatter["decision"] = draft.decision
+        if draft.kind == "synthesis" and draft.synthesis_sources:
+            frontmatter["synthesis_sources"] = [
+                {"source_id": s["source_id"], "source_hash": s["source_hash"]}
+                for s in draft.synthesis_sources
+            ]
         md = render_markdown(frontmatter, draft.body)
         _, content_hash = atomic_write_md(self.paths.vault_dir, rel_path, md)
         return rel_path, content_hash
@@ -257,6 +292,13 @@ class TransactionManager:
             draft.atom_type = None
         elif draft.decision:
             raise ValueError("decision payload is only allowed for kind='decision'")
+        if draft.kind == "synthesis":
+            draft.atom_type = None
+            draft.synthesis_sources = self._validate_synthesis_sources(
+                draft.synthesis_sources, base_scope=draft.scope
+            )
+        elif draft.synthesis_sources:
+            raise ValueError("synthesis_sources is only allowed for kind='synthesis'")
         draft.edges = self._validate_runtime_edges(draft.edges, base_scope=draft.scope)
         prefix = KIND_PREFIX[draft.kind]
         memory_id = f"{prefix}_{new_ulid()}"
@@ -310,6 +352,20 @@ class TransactionManager:
                     "VALUES (?, ?, ?, ?)",
                     (memory_id, edge.target_id, edge.relation, edge.reason),
                 )
+            if draft.kind == "synthesis":
+                # 합성 → 소스 결정 추적성: synthesis_sources + derived_from 엣지
+                for src in draft.synthesis_sources:
+                    self.state_conn.execute(
+                        "INSERT OR REPLACE INTO synthesis_sources("
+                        "synthesis_id, source_id, source_hash_at_build, is_stale) "
+                        "VALUES (?, ?, ?, 0)",
+                        (memory_id, src["source_id"], src["source_hash"]),
+                    )
+                    self.state_conn.execute(
+                        "INSERT OR IGNORE INTO memory_edges(source_id, target_id, relation, reason) "
+                        "VALUES (?, ?, 'derived_from', 'synthesis source')",
+                        (memory_id, src["source_id"]),
+                    )
             self.state_conn.execute(
                 """
                 INSERT INTO wal_commits(

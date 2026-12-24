@@ -228,7 +228,14 @@ class TestV08AiReviewFixes(unittest.TestCase):
     # P2: 스냅샷이 access_count/last_accessed_at/synthesis_sources를 보존
     def test_p2_snapshot_restores_access_and_synthesis_fields(self) -> None:
         m = self._add("접근 통계 대상")
-        syn = self._add("합성 기억", kind="synthesis")
+        m_hash = self.daemon.state_conn.execute(
+            "SELECT content_hash FROM memory_state WHERE id = ?", (m,)
+        ).fetchone()["content_hash"]
+        syn = self._add(
+            "합성 기억",
+            kind="synthesis",
+            synthesis_sources=[{"source_id": m, "source_hash": m_hash}],
+        )
         self.daemon.state_conn.execute(
             "UPDATE memory_state SET access_count = 7, last_accessed_at = 123456 WHERE id = ?", (m,)
         )
