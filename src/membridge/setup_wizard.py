@@ -34,28 +34,28 @@ EMBEDDING_PRESETS: dict[str, dict[str, Any]] = {
         "timeout_seconds": 15,
     },
     "ollama": {
-        "label": "로컬 Ollama 임베딩 (예: bge-m3, 데이터 로컬 유지)",
+        "label": "로컬 Ollama 임베딩 (기본 qwen3-embedding:0.6b, 데이터 로컬 유지)",
         "provider": "ollama",
-        "model_id": "bge-m3",
+        "model_id": "qwen3-embedding:0.6b",
         "dim": 1024,
         "base_url": DEFAULT_OLLAMA_BASE,
         "api_key_env": "",
         "timeout_seconds": 60,
     },
     "openai": {
-        "label": "클라우드 OpenAI 임베딩 (기억 텍스트가 OpenAI API로 전송됨)",
+        "label": "클라우드 OpenAI 임베딩 (기본 text-embedding-3-large, 기억 텍스트가 OpenAI API로 전송됨)",
         "provider": "openai",
-        "model_id": "text-embedding-3-small",
-        "dim": 1536,
+        "model_id": "text-embedding-3-large",
+        "dim": 3072,
         "base_url": "https://api.openai.com/v1",
         "api_key_env": "OPENAI_API_KEY",
         "timeout_seconds": 30,
     },
     "gemini": {
-        "label": "클라우드 Gemini 임베딩 (기억 텍스트가 Google API로 전송됨)",
+        "label": "클라우드 Gemini 임베딩 (기본 gemini-embedding-2, 기억 텍스트가 Google API로 전송됨)",
         "provider": "gemini",
-        "model_id": "gemini-embedding-001",
-        "dim": 768,
+        "model_id": "gemini-embedding-2",
+        "dim": 3072,
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "api_key_env": "GEMINI_API_KEY",
         "timeout_seconds": 30,
@@ -82,32 +82,45 @@ JUDGE_PRESETS: dict[str, dict[str, Any]] = {
         "timeout_seconds": 30,
     },
     "ollama": {
-        "label": "로컬 Ollama LLM Judge + 합성 (예: qwen2.5:7b, 데이터 로컬 유지)",
+        "label": "로컬 Ollama LLM Judge + 합성 (기본 qwen3.5:4b, 데이터 로컬 유지)",
         "mode": "openai_compatible",
         "provider": "ollama",
-        "model_id": "qwen2.5:7b",
+        "model_id": "qwen3.5:4b",
         "base_url": DEFAULT_OLLAMA_BASE,
         "api_key_env": "",
         "timeout_seconds": 60,
     },
     "openai": {
-        "label": "클라우드 OpenAI LLM Judge + 합성 (마스킹된 기억 텍스트가 OpenAI API로 전송됨)",
+        "label": "클라우드 OpenAI LLM Judge + 합성 (기본 gpt-6.2-sol, 마스킹된 기억 텍스트가 OpenAI API로 전송됨)",
         "mode": "openai_compatible",
         "provider": "openai",
-        "model_id": "gpt-4o-mini",
+        "model_id": "gpt-6.2-sol",
         "base_url": "https://api.openai.com/v1",
         "api_key_env": "OPENAI_API_KEY",
         "timeout_seconds": 60,
     },
     "gemini": {
-        "label": "클라우드 Gemini LLM Judge + 합성 (마스킹된 기억 텍스트가 Google API로 전송됨)",
+        "label": "클라우드 Gemini LLM Judge + 합성 (기본 gemini-4-neon, 마스킹된 기억 텍스트가 Google API로 전송됨)",
         "mode": "openai_compatible",
         "provider": "gemini",
-        "model_id": "gemini-2.5-flash",
+        "model_id": "gemini-4-neon",
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
         "api_key_env": "GEMINI_API_KEY",
         "timeout_seconds": 60,
     },
+}
+
+# Suggestions shown by the interactive wizard; any model id can still be typed via
+# --embedding-model / --judge-model or the prompt. Updated December 2026.
+EMBEDDING_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "ollama": ("qwen3-embedding:0.6b", "qwen3-embedding:4b", "qwen3-embedding:8b", "bge-m3"),
+    "openai": ("text-embedding-3-large", "text-embedding-3-small"),
+    "gemini": ("gemini-embedding-2", "gemini-embedding-001"),
+}
+JUDGE_MODEL_SUGGESTIONS: dict[str, tuple[str, ...]] = {
+    "ollama": ("qwen3.5:4b", "qwen3.5:9b", "qwen3:8b", "qwen2.5:7b"),
+    "openai": ("gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-5.6-terra"),
+    "gemini": ("gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium"),
 }
 
 
@@ -366,6 +379,10 @@ def run_setup(
         if interactive:
             useful_embedding = embedding != "none"
             if useful_embedding:
+                _emit(
+                    out_stream,
+                    f"  추천 모델: {', '.join(EMBEDDING_MODEL_SUGGESTIONS.get(embedding, ()))}",
+                )
                 emb["model_id"] = _ask_text(out_stream, read_line, "임베딩 모델 ID", emb["model_id"])
                 emb["dim"] = _ask_int(out_stream, read_line, "임베딩 차원(dim)", int(emb["dim"]))
                 emb["base_url"] = _ask_text(out_stream, read_line, "임베딩 base_url", emb["base_url"])
@@ -374,6 +391,10 @@ def run_setup(
                         out_stream, read_line, "임베딩 API 키 환경변수 '이름'", emb["api_key_env"]
                     )
             if judge in ("ollama", "openai", "gemini"):
+                _emit(
+                    out_stream,
+                    f"  추천 모델: {', '.join(JUDGE_MODEL_SUGGESTIONS.get(judge, ()))}",
+                )
                 jdg["model_id"] = _ask_text(out_stream, read_line, "Judge 모델 ID", jdg["model_id"])
                 jdg["base_url"] = _ask_text(out_stream, read_line, "Judge base_url", jdg["base_url"])
                 if judge in ("openai", "gemini"):
@@ -412,7 +433,7 @@ def run_setup(
             jdg_provider = str(jdg.get("provider", "openai_compatible")).lower()
             jdg["provider"] = jdg_provider
             if not str(jdg.get("model_id") or "").strip():
-                raise SetupError("INVALID_SETUP", "Judge model_id가 비어 있습니다.", "예: --judge-model gpt-4o-mini")
+                raise SetupError("INVALID_SETUP", "Judge model_id가 비어 있습니다.", "예: --judge-model gpt-6.2-sol")
             jdg["base_url"] = _validate_url(str(jdg.get("base_url") or ""), "Judge")
             if jdg_provider in ("openai", "gemini") and not str(jdg.get("api_key_env") or "").strip():
                 raise SetupError(

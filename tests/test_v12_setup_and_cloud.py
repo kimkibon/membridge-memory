@@ -129,7 +129,7 @@ class TestV12SetupWizard(unittest.TestCase):
         self.assertTrue(Path(data["backup_file"]).exists())
         cfg2 = load_config(home=self.home)
         self.assertEqual(cfg2.embedding.provider, "ollama")
-        self.assertEqual(cfg2.embedding.model_id, "bge-m3")
+        self.assertEqual(cfg2.embedding.model_id, "qwen3-embedding:0.6b")
         self.assertEqual(cfg2.embedding.dim, 1024)
         self.assertEqual(cfg2.judge.mode, "host")
         self.assertTrue(any(w["code"] == "HOST_JUDGE_REQUIRES_AGENT" for w in data["warnings"]))
@@ -148,8 +148,10 @@ class TestV12SetupWizard(unittest.TestCase):
         self.assertEqual(data["embedding"]["provider"], "openai")
         self.assertEqual(data["embedding"]["api_key_env"], "OPENAI_API_KEY")
         self.assertEqual(data["embedding"]["base_url"], "https://api.openai.com/v1")
-        self.assertEqual(data["embedding"]["dim"], 1536)
+        self.assertEqual(data["embedding"]["dim"], 3072)
+        self.assertEqual(data["embedding"]["model_id"], "text-embedding-3-large")
         self.assertEqual(data["judge"]["provider"], "gemini")
+        self.assertEqual(data["judge"]["model_id"], "gemini-4-neon")
         self.assertEqual(data["judge"]["api_key_env"], "GEMINI_API_KEY")
         self.assertEqual(data["judge"]["base_url"], "https://generativelanguage.googleapis.com/v1beta/openai")
         codes = {(w["code"], w.get("component")) for w in data["warnings"]}
@@ -160,8 +162,28 @@ class TestV12SetupWizard(unittest.TestCase):
         self.assertEqual(cfg.embedding.api_key_env, "OPENAI_API_KEY")
         self.assertEqual(cfg.judge.provider, "gemini")
         self.assertEqual(cfg.judge.api_key_env, "GEMINI_API_KEY")
-        self.assertEqual(cfg.judge.model_id, "gemini-2.5-flash")
+        self.assertEqual(cfg.judge.model_id, "gemini-4-neon")
         self.assertNotIn(fake_key, json.dumps(data, ensure_ascii=False))
+
+    def test_setup_custom_default_models_override_presets(self) -> None:
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-dummy"}, clear=False):
+            rc, data, _ = self._cli(
+                "setup",
+                "--embedding", "openai",
+                "--embedding-model", "text-embedding-3-large",
+                "--embedding-dim", "1536",
+                "--judge", "gemini",
+                "--judge-model", "gemini-4-carbon",
+                "--daily-token-limit", "123456",
+            )
+        self.assertEqual(rc, 0, msg=data)
+        cfg = load_config(home=self.home)
+        self.assertEqual(cfg.embedding.provider, "openai")
+        self.assertEqual(cfg.embedding.model_id, "text-embedding-3-large")
+        self.assertEqual(cfg.embedding.dim, 1536)
+        self.assertEqual(cfg.judge.provider, "gemini")
+        self.assertEqual(cfg.judge.model_id, "gemini-4-carbon")
+        self.assertEqual(cfg.judge.daily_token_limit, 123456)
 
     def test_setup_interactive_defaults_and_invalid_selection(self) -> None:
         answers = iter(["", ""])

@@ -63,17 +63,19 @@ MemBridge는 **아무 선택 없이도 FTS 키워드 검색 + heuristic 판정**
 | 영역 | 선택지 | `setup` 값 | 동작·주의 |
 |---|---|---|---|
 | 임베딩(하이브리드 검색) | 사용 안 함 | `--embedding none` (기본) | FTS 키워드 검색만, 외부 전송 없음 |
-| | 로컬 Ollama | `--embedding ollama` | 예: `bge-m3` (`dim 1024`), 데이터 로컬 유지 |
-| | 클라우드 OpenAI | `--embedding openai` | 예: `text-embedding-3-small` (`dim 1536`), 검색어·기억 텍스트를 OpenAI로 전송 |
-| | 클라우드 Gemini | `--embedding gemini` | 예: `gemini-embedding-001` (`dim 768`), 검색어·기억 텍스트를 Google로 전송 |
+| | 로컬 Ollama | `--embedding ollama` | 기본 `qwen3-embedding:0.6b` (`dim 1024`; 4b/8b·`bge-m3` 선택 가능), 데이터 로컬 유지 |
+| | 클라우드 OpenAI | `--embedding openai` | 기본 `text-embedding-3-large` (`dim 3072`; `--embedding-dim 1536` 축소 가능), 검색어·기억 텍스트를 OpenAI로 전송 |
+| | 클라우드 Gemini | `--embedding gemini` | 기본 `gemini-embedding-2` (`dim 3072`; 768/1536 축소 가능), 검색어·기억 텍스트를 Google로 전송 |
 | Judge(기억 추출/합성) | heuristic | `--judge heuristic` (기본) | 로컬 규칙, 외부 호출 없음 |
 | | host (에이전트가 판정) | `--judge host` | MemBridge API 키 불필요, 에이전트가 `list_judge_queue`/`submit_judgments` 처리 |
-| | 로컬 Ollama LLM | `--judge ollama` | 예: `qwen2.5:7b`, 데이터 로컬 유지 |
-| | 클라우드 OpenAI | `--judge openai` | 예: `gpt-4o-mini`, 마스킹된 기억 텍스트를 OpenAI로 전송 |
-| | 클라우드 Gemini | `--judge gemini` | 예: `gemini-2.5-flash`, 마스킹된 기억 텍스트를 Google로 전송 |
+| | 로컬 Ollama LLM | `--judge ollama` | 기본 `qwen3.5:4b` (`qwen3.5:9b`·`qwen3:8b` 선택 가능), 데이터 로컬 유지 |
+| | 클라우드 OpenAI | `--judge openai` | 기본 `gpt-6.2-sol` (플래그십 `gpt-6.3-astra` 선택 가능), 마스킹된 기억 텍스트를 OpenAI로 전송 |
+| | 클라우드 Gemini | `--judge gemini` | 기본 `gemini-4-neon` (`gemini-4-carbon`·`gemini-helium` 선택 가능), 마스킹된 기억 텍스트를 Google로 전송 |
+
+**기본 모델은 고정이 아닙니다 — 항상 직접 지정할 수 있습니다.** 대화형 `membridge setup`은 각 provider 선택 후 추천 모델 목록과 함께 모델 ID를 직접 입력받고(Enter=기본값), 비대화형은 아래 플래그로 임의의 모델 ID/차원을 지정합니다. 프리셋 기본값은 2026년 12월 기준 최신 계열로 맞춰 두었지만, 공급자에 새 모델이 올라오면 `--embedding-model`, `--embedding-dim`, `--judge-model`로 즉시 바꿀 수 있습니다.
 
 ```bash
-# 대화형 마법사 (터미널)
+# 대화형 마법사 (터미널): provider + 모델 ID 직접 입력
 membridge --home ~/.membridge setup
 
 # 비대화형 예시 (에이전트가 사용자 선택을 받은 뒤 실행)
@@ -82,6 +84,12 @@ membridge --home ~/.membridge setup --embedding ollama --judge ollama
 membridge --home ~/.membridge setup --embedding openai --judge openai
 membridge --home ~/.membridge setup --embedding gemini --judge gemini
 membridge --home ~/.membridge setup --embedding openai --judge host --dry-run
+
+# 최신/원하는 기본 모델 직접 지정 (임베딩 모델·차원, Judge 모델)
+membridge --home ~/.membridge setup --embedding openai --embedding-model text-embedding-3-large --embedding-dim 1536 \
+  --judge gemini --judge-model gemini-4-carbon
+membridge --home ~/.membridge setup --embedding ollama --embedding-model qwen3-embedding:4b --embedding-dim 2560 \
+  --judge ollama --judge-model qwen3.5:9b --daily-token-limit 200000
 ```
 
 - 모델/차원/base_url 변경: `--embedding-model`, `--embedding-dim`, `--embedding-base-url`, `--judge-model`, `--judge-base-url`, `--daily-token-limit`.
@@ -167,15 +175,15 @@ membridge init-token [--quiet] | setup | verify | reconcile | flush-wal | gc | r
 # 둘 다 클라우드(OpenAI/Gemini) 조합 가능 — 위 setup --embedding openai --judge gemini로도 생성됩니다.
 embedding:
   provider: "openai"          # none | ollama | openai | gemini
-  model_id: "text-embedding-3-small"
-  dim: 1536
+  model_id: "text-embedding-3-large"
+  dim: 3072                    # 1536 등으로 축소 가능 (--embedding-dim)
   base_url: "https://api.openai.com/v1"
   api_key_env: "OPENAI_API_KEY"   # 값이 아니라 환경변수 '이름'
   timeout_seconds: 30
 judge:
   mode: "openai_compatible"   # heuristic | host | openai_compatible (mode 별칭 ollama/openai/gemini 허용)
   provider: "gemini"          # openai_compatible | ollama | openai | gemini
-  model_id: "gemini-2.5-flash"
+  model_id: "gemini-4-neon"   # 더 높은 품질: gemini-4-carbon
   base_url: "https://generativelanguage.googleapis.com/v1beta/openai"
   api_key_env: "GEMINI_API_KEY"   # 값이 아닌 환경변수 이름
   daily_token_limit: 200000
@@ -193,13 +201,13 @@ taint:
 ```yaml
 embedding:
   provider: "ollama"
-  model_id: "bge-m3"        # dim 1024
+  model_id: "qwen3-embedding:0.6b"   # dim 1024; 8b는 4096 (--embedding-model/--embedding-dim)
   dim: 1024
   base_url: "http://127.0.0.1:11434"   # /api/embed 자동 사용
 judge:
   mode: "ollama"            # openai_compatible 경로 활성화 (mode 필수)
   provider: "ollama"
-  model_id: "qwen2.5:7b"
+  model_id: "qwen3.5:4b"    # 최신 로컬 LLM; 9b 등으로 변경 가능
   base_url: "http://127.0.0.1:11434"   # /v1/chat/completions 로 자동 정규화
   daily_token_limit: 200000
   timeout_seconds: 60

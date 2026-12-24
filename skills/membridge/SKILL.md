@@ -15,8 +15,10 @@ In assistant mode, **scope is mandatory for every `remember` call about a person
 
 When the user asks you to install, set up, or "just clone and run" MemBridge (e.g. "이 저장소 설치하고 작동해줘") and `<home>/config.yaml` does not exist yet, **do not silently pick local, cloud, or embeddings for them**. Ask the user these choices first (present numbered options with defaults), then run non-interactive flags:
 
-1. **임베딩(하이브리드 검색)** — `none`(FTS only, 기본) / `ollama`(로컬 Ollama, 예: `bge-m3`) / `openai`(클라우드 OpenAI) / `gemini`(클라우드 Gemini)
-2. **Judge(기억 추출·합성)** — `heuristic`(기본, 규칙 기반) / `host`(에이전트인 네가 `list_judge_queue`→`submit_judgments`로 직접 판정) / `ollama`(로컬 LLM, 예: `qwen2.5:7b`) / `openai`(클라우드) / `gemini`(클라우드)
+1. **임베딩(하이브리드 검색)** — `none`(FTS only, 기본) / `ollama`(로컬 Ollama, 기본 `qwen3-embedding:0.6b`) / `openai`(클라우드 OpenAI, 기본 `text-embedding-3-large` dim 3072) / `gemini`(클라우드 Gemini, 기본 `gemini-embedding-2` dim 3072)
+2. **Judge(기억 추출·합성)** — `heuristic`(기본, 규칙 기반) / `host`(에이전트인 네가 `list_judge_queue`→`submit_judgments`로 직접 판정) / `ollama`(로컬 LLM, 기본 `qwen3.5:4b`) / `openai`(클라우드, 기본 `gpt-6.2-sol`) / `gemini`(클라우드, 기본 `gemini-4-neon`)
+
+**기본 모델 지정:** 프리셋은 2026-12 기준 최신 계열이지만 고정이 아닙니다. 대화형은 provider 선택 후 추천 목록과 함께 모델 ID/차원을 직접 입력받고, 비대화형은 `--embedding-model`, `--embedding-dim`, `--judge-model`로 임의 모델을 지정합니다(예: `--embedding-model text-embedding-3-large --embedding-dim 1536 --judge-model gemini-4-carbon`). 최신 모델명이 바뀌면 플래그만 바꾸면 됩니다.
 
 Tell the user cloud options send queries/memory text to the chosen provider and need an API key in an environment variable. Ask only for the **env var name** (e.g. `OPENAI_API_KEY`), never for the raw key value; tell them to `export`/set it as a secret. Do not write raw keys to config/chat/logs. If the user says "알아서/추천", choose `--embedding none --judge heuristic` (no external calls) and say so, or recommend local Ollama when they want hybrid search without cloud.
 
