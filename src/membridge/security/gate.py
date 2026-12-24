@@ -357,6 +357,7 @@ def finalize_turn_mutations(
                         valid_until=payload.get("valid_until"),
                         session_id=session_id,
                         event_id=user_event_id,
+                        decision=payload.get("decision") if isinstance(payload.get("decision"), dict) else None,
                         edges=payload_edges,
                     )
                     item_res: dict[str, Any] = {
@@ -474,10 +475,9 @@ def approve_pending_revision(
             return {"status": "invalid_payload", "field": "summary", "revision_id": revision_id}
         clean_sum, _ = sanitize_for_wal(str(payload["summary"]))
         clean_body, _ = sanitize_for_wal(str(payload.get("body", payload["summary"])))
-        # 승인은 사람의 결정이지만 external_untrusted(오염 유래) 기억을 user_direct로 세탁하지 않는다.
-        # 승인 후에도 읽는 세션이 오염 전파되도록 신뢰등급을 보존한다(레거시 payload는 기존대로 user_direct).
-        payload_trust = str(payload.get("trust_level") or "user_direct")
-        approved_trust = "external_untrusted" if payload_trust == "external_untrusted" else "user_direct"
+        # 사람이 명시 승인한 기억은 사용자의 승인으로 확정된 기억이므로 user_direct로 승격한다.
+        # (승인 후 recall이 세션을 다시 오염시키지 않도록 taint_flags도 비운다.)
+        approved_trust = "user_direct"
         approved_kind = str(payload.get("kind") or "atom")
         if approved_kind not in ("atom", "decision", "synthesis"):
             approved_kind = "atom"
@@ -528,6 +528,7 @@ def approve_pending_revision(
             kind=approved_kind,  # type: ignore[arg-type]
             atom_type="semantic" if approved_kind == "atom" else None,
             trust_level=approved_trust,  # type: ignore[arg-type]
+            taint_flags=[],
             importance=importance,
             event_time=payload.get("event_time"),
             valid_until=payload.get("valid_until"),
@@ -585,18 +586,37 @@ def approve_pending_revision(
         clean_sum, _ = sanitize_for_wal(str(payload["new_summary"]))
         clean_body, _ = sanitize_for_wal(str(payload["new_body"]))
         clean_reason, _ = sanitize_for_wal(str(row["reason"]))
-        res = tx.revise_memory(
-            request_id=f"approve_{revision_id}",
-            target_id=target_id,
-            new_summary=clean_sum,
-            new_body=clean_body,
-            reason=clean_reason,
-            allowed_scopes=allowed_scopes,
-            trust_level="user_direct",
-            valid_until=payload.get("valid_until"),
-            source_channel="cli",
-            edges=approve_edges,
-        )
+        rev_decision = payload.get("decision")
+        if rev_decision is not None and not isinstance(rev_decision, dict):
+            return {
+                "status": "invalid_payload",
+                "field": "decision",
+                "revision_id": revision_id,
+            }
+        try:
+            res = tx.revise_memory(
+                request_id=f"approve_{revision_id}",
+                target_id=target_id,
+                new_summary=clean_sum,
+                new_body=clean_body,
+                reason=clean_reason,
+                allowed_scopes=allowed_scopes,
+                trust_level="user_direct",
+                taint_flags=[],
+                decision=rev_decision,
+                valid_until=payload.get("valid_until"),
+                source_channel="cli",
+                edges=approve_edges,
+            )
+        except ValueError as exc:
+            if str(exc).startswith("INVALID_DECISION") or "decision update" in str(exc):
+                return {
+                    "status": "invalid_payload",
+                    "field": "decision",
+                    "message": str(exc),
+                    "revision_id": revision_id,
+                }
+            raise
         outcome["new_id"] = res.memory_id
         outcome["scope"] = target_scope
     elif action == "EDGE_ADD" and target_id is not None:

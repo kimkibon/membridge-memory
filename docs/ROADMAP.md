@@ -8,7 +8,7 @@
 | 항목 | 값 |
 |---|---|
 | 패키지 | 단일 `membridge` 0.6.0 (`src/membridge`) |
-| 테스트 | `python -m unittest discover -s tests` → 155 tests, OK (skip 1) |
+| 테스트 | `python -m unittest discover -s tests` → 166 tests, OK (skip 1) |
 | 검색 평가 | `scripts/eval_retrieval.py` recall@1/@5 100%, zero_hit 0% |
 | 결정 평가 | `scripts/eval_decisions.py` recall@1/@5 100%, field_assertion_recall 100% (25/25), neg FP 0% |
 | Judge 평가 | `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100% (committed 5/5, deferred 3/3), field 12/12 |
@@ -65,3 +65,4 @@
 | 2 | 2026-12-24 | LLM Judge v2: provider 매핑(ollama/openai/gemini+엔드포인트/키 기본값), 관련 기억 top-5 컨텍스트, 실패 정책 DEFER(`JudgeDeferError`→스키마 v6 `deferred_judge` 보존), `flush-wal --retry-deferred` CLI/IPC, host `DEFER`도 보존, `eval_judge.py`+CI 게이트, docs/SKILL 갱신 | tests 129→139, judge eval accuracy 100%(5 committed+3 deferred), 필드 12/12, 검색/결정 eval 유지 100% | 사용자 게이트: A 선택 |
 | 3 | 2026-12-24 | 3단계 합성 워커: `kind='synthesis'` 소스 수집(비오염·비외부 결정), heuristic 기준어 합성 + LLM synthesizer(Judge provider/budget, 실패 시 deferred), `synthesize` CLI/IPC(admin token), pending `batch_digest` 승인 + `synthesis_sources`/`derived_from`/frontmatter 추적성, stale 전파, `CORE_PROFILE.md` "Judgment Criteria (synthesis)" 섹션, `eval_synthesis.py`+CI 게이트 | tests 139→151, 합성 eval 5/5(heuristic 3+LLM 2), criteria 8/8, citation 9/9, 검색/결정/Judge eval 유지 100% | 자율 진행(GUESS 채택) |
 | 4 | 2026-12-24 | 비서 모드 `--mode assistant --domains`(global/user+agent+domain/*, project/* 403), 기본 스코프 global/user, SKILL 스코프 지침, IPC 클라이언트 데몬 재시작 후 포트 재탐색 자동 재연결, domain/agent 스코프 프로필 fan-out 버그 수정, 6단계 가상 사용자 E2E 검증(하위 프로필 membridge-test) | tests 151→155, 전 단계 시나리오 통과(시크릿 미저장/grep 0, 인젝션 차단, revise 승인·아카이브, 스코프 차단) | 실전 테스트 피드백 반영 |
+| 5 | 2026-12-24 | 실전 평가 결함 5건: ① 세션 오염 리셋(`reset_session` MCP/IPC, 유휴 TTL 기본 30분) + 승인 ADD/SUPERSEDE `user_direct`/`taint_flags=[]` 승격 ② `revise_memory` 선택적 `decision` 부분 병합(options/revisit_when 별칭) + Vault/스냅샷/복구 반영 ③ Pre-WAL 고엔트로피 마스킹에서 내부 ID(mem_/dec_/syn_/moc_/skl_/rev_/evt_) 제외 ④ 합성 derived_from 엣지/frontmatter 보강, 불용어 확대·최신 decision 인용, LLM 모드 권장 명시 ⑤ SKILL 시크릿 원문 미인용 규칙 | tests 155→166, 검색/결정/Judge/합성 eval 모두 100% 유지 | 실전 페르소나 평가 후속 |

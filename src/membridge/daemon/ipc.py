@@ -355,7 +355,10 @@ class MemBridgeIPCServer:
                 reason=str(params["reason"]),
                 valid_until=params.get("valid_until"),
                 edges=params.get("edges"),
+                decision=params.get("decision"),
             )
+        if method == "reset_session":
+            return adapter.reset_session()
         if method == "retire_memory":
             return adapter.tool_retire_memory(
                 request_id=str(params["request_id"]),

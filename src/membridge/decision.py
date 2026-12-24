@@ -42,10 +42,32 @@ def _clean(value: Any, max_chars: int) -> str:
     return clean.strip()
 
 
+def merge_decision_update(old: Any, update: Any) -> dict[str, Any]:
+    """기존 decision 메타에 부분 갱신을 병합한다. options/revisit_when 별칭도 정규 필드로 매핑한다."""
+    if not isinstance(update, dict):
+        raise ValueError("decision update must be an object")
+    upd = dict(update)
+    if "options" in upd:
+        if "alternatives" not in upd:
+            upd["alternatives"] = upd["options"]
+        upd.pop("options", None)
+    if "revisit_when" in upd:
+        if "revisit_if" not in upd:
+            upd["revisit_if"] = upd["revisit_when"]
+        upd.pop("revisit_when", None)
+    merged = dict(old or {})
+    merged.update({k: v for k, v in upd.items() if v is not None})
+    return normalize_decision(merged)
+
+
 def normalize_decision(raw: Any) -> dict[str, Any]:
     """Validate, sanitize and normalize a decision payload. Raises ValueError if invalid."""
     if not isinstance(raw, dict):
         raise ValueError("decision must be a JSON object")
+    if "options" in raw and "alternatives" not in raw:
+        raw = {**raw, "alternatives": raw["options"]}
+    if "revisit_when" in raw and "revisit_if" not in raw:
+        raw = {**raw, "revisit_if": raw["revisit_when"]}
     chosen = _clean(raw.get("chosen"), MAX_CHOSEN_CHARS)
     if not chosen:
         raise ValueError("decision.chosen is required")

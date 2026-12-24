@@ -136,10 +136,12 @@ def create_mcp_server(
         reason: str,
         valid_until: Optional[int] = None,
         edges: Optional[list[dict[str, Any]]] = None,
+        decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         """기존 기억 정정 (훅 지원 시 턴 종료 보류, 미지원 시 Batch Digest 큐 적재).
 
         edges: [{target_id, relation: contradicts|derived_from|depends_on, reason?}] 최대 20개.
+        decision: kind='decision' 기억의 구조화 필드 부분 갱신(chosen/alternatives/options/rationale/revisit_if/revisit_when).
         """
         return call(
             "revise_memory",
@@ -151,6 +153,7 @@ def create_mcp_server(
                 "reason": reason,
                 "valid_until": valid_until,
                 "edges": edges or [],
+                "decision": decision,
             },
         )
 
@@ -187,6 +190,14 @@ def create_mcp_server(
                 "user_event_id": user_event_id,
             },
         )
+
+    @mcp.tool()
+    def reset_session() -> dict[str, Any]:
+        """새 대화/새 세션 시작 시 서버 측 세션 오염(taint) 표시를 초기화한다.
+
+        기억 데이터는 건드리지 않으며, 장시간 유휴 후에는 TTL(기본 30분)로도 자동 해제된다.
+        """
+        return call("reset_session", {})
 
     @mcp.tool()
     def list_pending(tier: Optional[str] = None, limit: int = 20) -> dict[str, Any]:
