@@ -194,6 +194,96 @@ class TransactionManager:
                 (now_ts, r["synthesis_id"]),
             )
 
+    def supersede_old_syntheses(
+        self,
+        *,
+        new_id: str,
+        scope: str,
+        reason: str = "superseded by newer synthesis",
+    ) -> list[str]:
+        """D3(P-09): 같은 scope의 기존 active synthesis를 새 합성으로 supersede + 계보 기록."""
+        rows = self.state_conn.execute(
+            "SELECT id, scope, summary, event_time, source_path, supersedes_json "
+            "FROM memory_state "
+            "WHERE scope = ? AND kind = 'synthesis' AND status = 'active' AND id != ? "
+            "ORDER BY created_at ASC",
+            (scope, new_id),
+        ).fetchall()
+        if not rows:
+            return []
+        now_ts = int(time.time())
+        superseded: list[str] = []
+        self.state_conn.execute("BEGIN IMMEDIATE")
+        try:
+            for r in rows:
+                rid = str(r["id"])
+                cur = self.state_conn.execute(
+                    "UPDATE memory_state SET status = 'superseded', updated_at = ? "
+                    "WHERE id = ? AND status = 'active'",
+                    (now_ts, rid),
+                )
+                if cur.rowcount != 1:
+                    continue
+                self.state_conn.execute(
+                    "INSERT OR IGNORE INTO memory_edges(source_id, target_id, relation, reason) "
+                    "VALUES (?, ?, 'supersedes', ?)",
+                    (new_id, rid, reason),
+                )
+                superseded.append(rid)
+            if superseded:
+                new_row = self.state_conn.execute(
+                    "SELECT supersedes_json FROM memory_state WHERE id = ?", (new_id,)
+                ).fetchone()
+                try:
+                    existing = json.loads(str(new_row["supersedes_json"] or "[]")) if new_row else []
+                except Exception:
+                    existing = []
+                merged = list(dict.fromkeys([*existing, *superseded]))
+                self.state_conn.execute(
+                    "UPDATE memory_state SET supersedes_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(merged, ensure_ascii=False), now_ts, new_id),
+                )
+                self._bump_profile_version(new_id, now_ts)
+            self.state_conn.execute("COMMIT")
+        except Exception:
+            self.state_conn.execute("ROLLBACK")
+            raise
+        for r in rows:
+            rid = str(r["id"])
+            if rid not in superseded:
+                continue
+            old_body = str(r["summary"])
+            try:
+                p = self.paths.vault_dir / str(r["source_path"])
+                if p.exists():
+                    _, old_body = parse_vault_markdown(p)
+            except Exception:
+                pass
+            try:
+                move_to_archive_index(
+                    self.index_conn,
+                    memory_id=rid,
+                    scope=scope,
+                    status="superseded",
+                    summary=str(r["summary"]),
+                    body_text=old_body,
+                    event_time=int(r["event_time"]),
+                    vec_loaded=self.vec_loaded,
+                )
+            except Exception:
+                pass
+            append_state_event(
+                self.paths.state_events_path, "SUPERSEDE", new_id,
+                {"old_id": rid, "scope": scope, "supersedes": [rid]},
+            )
+        if superseded:
+            append_state_event(
+                self.paths.state_events_path, "EDGE_ADD", new_id,
+                {"edges": [{"target_id": rid, "relation": "supersedes", "reason": reason}
+                           for rid in superseded]},
+            )
+        return superseded
+
     def _write_vault_memory(
         self,
         memory_id: str,

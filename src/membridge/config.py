@@ -75,6 +75,7 @@ class GCConfig:
     project_active_limit: int = 1000
     global_active_limit: int = 500
     protect_importance_threshold: float = 0.8
+    protect_kinds: list[str] = field(default_factory=lambda: ["decision", "synthesis"])
     interval_seconds: int = 300
 
 
@@ -255,6 +256,11 @@ def load_config(home: Optional[Path] = None, config_file: Optional[Path] = None)
             project_active_limit=int(gc_d.get("project_active_limit", 1000)),
             global_active_limit=int(gc_d.get("global_active_limit", 500)),
             protect_importance_threshold=float(gc_d.get("protect_importance_threshold", 0.8)),
+            protect_kinds=[
+                str(k).strip().lower()
+                for k in (gc_d.get("protect_kinds", ["decision", "synthesis"]) or [])
+                if str(k).strip()
+            ],
             interval_seconds=int(gc_d.get("interval_seconds", 300)),
         ),
         judge=JudgeConfig(

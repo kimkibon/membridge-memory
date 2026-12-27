@@ -274,6 +274,7 @@ gc:
   project_active_limit: 1000
   global_active_limit: 500
   protect_importance_threshold: 0.8
+  protect_kinds: ["decision", "synthesis"]
 ```
 
 ## Judge 모드

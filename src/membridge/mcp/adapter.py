@@ -31,6 +31,25 @@ DEFAULT_ASSISTANT_DOMAINS = ("work", "finance", "health", "relationships", "lear
 DEFAULT_TAINT_IDLE_TTL_SECONDS = 0.0  # 기본 비활성 (config: taint.idle_ttl_seconds)
 
 
+def _has_taint_flags(raw: Any) -> bool:
+    if raw is None:
+        return False
+    try:
+        if isinstance(raw, str):
+            parsed = json.loads(raw)
+        else:
+            parsed = raw
+        return bool(parsed)
+    except Exception:  # noqa: BLE001
+        return str(raw).strip().lower() not in ("", "[]", "null", "none")
+
+
+def _target_is_untrusted(row: sqlite3.Row) -> bool:
+    return str(row["trust_level"] or "") == "external_untrusted" or _has_taint_flags(
+        row["taint_flags_json"]
+    )
+
+
 def taint_idle_ttl_seconds(configured: float = DEFAULT_TAINT_IDLE_TTL_SECONDS) -> float:
     """세션 오염 유휴 TTL(초). config 값이 기본이며, env MEMBRIDGE_TAINT_IDLE_TTL_SECONDS가 있으면 우선한다."""
     raw = os.environ.get("MEMBRIDGE_TAINT_IDLE_TTL_SECONDS")
@@ -512,7 +531,8 @@ class MemBridgeMCPAdapter:
         decision: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         row = self.daemon.state_conn.execute(
-            "SELECT scope, status, pinned, kind, decision_json FROM memory_state WHERE id = ?",
+            "SELECT scope, status, pinned, kind, decision_json, trust_level, taint_flags_json "
+            "FROM memory_state WHERE id = ?",
             (target_id,),
         ).fetchone()
         if row is None:
@@ -574,8 +594,12 @@ class MemBridgeMCPAdapter:
         }
         if updated_decision is not None:
             payload["decision"] = updated_decision
-        # I2 + P1-2: 오염 세션 또는 pinned 대상의 비훅 변경은 hard_hitl로 격리 (Ch.3 §3)
-        tier = "hard_hitl" if (self.session.session_tainted or int(row["pinned"]) == 1) else "batch_digest"
+        # I2 + P1-2 + D3(P-07): 세션 오염·pinned·untrusted/tainted 대상 변이는 hard_hitl (Ch.3 §3)
+        tier = (
+            "hard_hitl"
+            if (self.session.session_tainted or int(row["pinned"]) == 1 or _target_is_untrusted(row))
+            else "batch_digest"
+        )
         if not self.session.supports_turn_hooks:
             rev_id = enqueue_pending_revision(
                 self.daemon.state_conn,
@@ -614,7 +638,8 @@ class MemBridgeMCPAdapter:
         target_status: str = "archived",
     ) -> dict[str, Any]:
         row = self.daemon.state_conn.execute(
-            "SELECT scope, status, pinned FROM memory_state WHERE id = ?", (target_id,)
+            "SELECT scope, status, pinned, trust_level, taint_flags_json FROM memory_state WHERE id = ?",
+            (target_id,),
         ).fetchone()
         if row is None:
             return {
@@ -631,7 +656,12 @@ class MemBridgeMCPAdapter:
         # I1: retire reason도 마스킹 후 저장
         clean_reason, m_reason = sanitize_for_wal(reason)
         payload = {"reason": clean_reason, "target_status": target_status}
-        tier = "hard_hitl" if (self.session.session_tainted or int(row["pinned"]) == 1) else "batch_digest"
+        # D3(P-07): 세션 오염·pinned·untrusted/tainted 대상 변이는 hard_hitl
+        tier = (
+            "hard_hitl"
+            if (self.session.session_tainted or int(row["pinned"]) == 1 or _target_is_untrusted(row))
+            else "batch_digest"
+        )
         if not self.session.supports_turn_hooks:
             rev_id = enqueue_pending_revision(
                 self.daemon.state_conn,

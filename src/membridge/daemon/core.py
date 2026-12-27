@@ -322,6 +322,31 @@ class MemBridgeDaemon:
         }
         if dry_run:
             return result
+        # D3(P-09): 같은 소스셋의 pending synthesis가 이미 있으면 중복 revision을 만들지 않는다.
+        now_ts = int(time.time())
+        for prow in self.state_conn.execute(
+            "SELECT revision_id, candidate_payload_json FROM pending_revisions "
+            "WHERE status = 'pending' AND action = 'ADD' AND expires_at >= ?",
+            (now_ts,),
+        ).fetchall():
+            try:
+                ppayload = json.loads(str(prow["candidate_payload_json"] or "{}"))
+            except Exception:
+                continue
+            if str(ppayload.get("scope", "")) != scope or str(ppayload.get("kind", "")) != "synthesis":
+                continue
+            pending_source_ids = {
+                str(item.get("source_id") or "").strip()
+                for item in (ppayload.get("synthesis_sources") or [])
+                if isinstance(item, dict) and str(item.get("source_id") or "").strip()
+            }
+            if pending_source_ids == source_ids:
+                result.update({
+                    "status": "skipped",
+                    "reason": "PENDING_DUPLICATE",
+                    "pending_revision_id": str(prow["revision_id"]),
+                })
+                return result
         payload = {
             "scope": scope,
             "kind": "synthesis",
@@ -618,7 +643,7 @@ class MemBridgeDaemon:
 
         candidates = self.state_conn.execute(
             """
-            SELECT id, importance, COALESCE(last_accessed_at, last_confirmed_at, created_at) AS last_touch
+            SELECT id, kind, importance, COALESCE(last_accessed_at, last_confirmed_at, created_at) AS last_touch
             FROM memory_state
             WHERE scope = ? AND status = 'active' AND pinned = 0
             ORDER BY last_touch ASC
@@ -626,6 +651,7 @@ class MemBridgeDaemon:
             (scope,),
         ).fetchall()
 
+        protect_kinds = {str(k).strip().lower() for k in (self.config.gc.protect_kinds or [])}
         overflow = len(candidates) - limit
         over_limit_protected = 0
         skipped_pending_protected_ids: list[str] = []
@@ -643,7 +669,11 @@ class MemBridgeDaemon:
             }
 
             def _is_protected(row: Any) -> bool:
-                return float(row["importance"]) >= prot_imp or str(row["id"]) in dep_targets
+                return (
+                    float(row["importance"]) >= prot_imp
+                    or str(row["kind"]).strip().lower() in protect_kinds
+                    or str(row["id"]) in dep_targets
+                )
 
             unprotected = [r for r in candidates if not _is_protected(r)]
             protected = [r for r in candidates if _is_protected(r)]
@@ -690,7 +720,7 @@ class MemBridgeDaemon:
                         action="ARCHIVE",
                         target_id=mid,
                         candidate_payload={"target_status": "archived"},
-                        reason="GC overflow candidate (protected by importance or depends_on)",
+                        reason="GC overflow candidate (protected by importance, kind, or depends_on)",
                     )
                     queued_protected_ids.append(mid)
                     need_cover -= 1

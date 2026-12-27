@@ -8,7 +8,7 @@
 | 항목 | 값 |
 |---|---|
 | 패키지 | 단일 `membridge` 0.6.0 (`src/membridge`) |
-| 테스트 | `python -m unittest discover -s tests` → 200 tests, OK (2026-12-27, py3.14.9) |
+| 테스트 | `python -m unittest discover -s tests` → 206 tests, OK (2026-12-27, py3.14.9) |
 | 검색 평가 | `scripts/eval_retrieval.py` recall@1/@5 100%, zero_hit 0% |
 | 결정 평가 | `scripts/eval_decisions.py` recall@1/@5 100%, field_assertion_recall 100% (25/25), neg FP 0% |
 | Judge 평가 | `scripts/eval_judge.py`(스크립트 mock LLM) accuracy 100% (committed 5/5, deferred 3/3), field 12/12 |

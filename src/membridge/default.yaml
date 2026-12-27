@@ -17,6 +17,7 @@ gc:
   project_active_limit: 1000
   global_active_limit: 500
   protect_importance_threshold: 0.8
+  protect_kinds: ["decision", "synthesis"]
   interval_seconds: 300
 judge:
   mode: "heuristic"          # heuristic | host | openai_compatible (ollama/openai/gemini 별칭 허용)

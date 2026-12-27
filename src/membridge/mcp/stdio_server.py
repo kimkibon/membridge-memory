@@ -2,12 +2,56 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from membridge.config import MemBridgePaths
 from membridge.daemon.ipc import MemBridgeIPCClient
+from membridge.daemon.transactions import ConflictError, ScopeForbiddenError
+
+
+def _structured_mcp_error(exc: Exception) -> Any:
+    """D3(P-06): MCP is_error=True + structured JSON text (no traceback)."""
+    msg = str(exc)
+    if isinstance(exc, ScopeForbiddenError):
+        code = "FORBIDDEN_SCOPE"
+    elif isinstance(exc, ConflictError):
+        code = "CONFLICT_ALREADY_MODIFIED" if "CONFLICT_ALREADY_MODIFIED" in msg else "CONFLICT"
+    else:
+        code = "ERROR"
+    detail = msg.split(":", 1)[1].strip() if ":" in msg else msg
+    target_id: Optional[str] = None
+    scope: Optional[str] = None
+    if " belongs to " in detail:
+        target_id, scope = detail.split(" belongs to ", 1)
+        target_id, scope = target_id.strip(), scope.strip()
+    elif detail:
+        target_id = detail.split()[0]
+    payload = {
+        "status": "error",
+        "error_code": code,
+        "target_id": target_id,
+        "scope": scope,
+        "hint": "scope/target 상태를 확인하라. 변경 요청을 무작정 재시도하지 마라.",
+    }
+    text = json.dumps(payload, ensure_ascii=False)
+    # mcp >= 2.x: return a structured CallToolResult directly so the server does
+    # not wrap/prefix our JSON message ("Error executing tool ...").
+    try:
+        from mcp.types import CallToolResult, TextContent
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+    except ImportError:
+        pass
+    try:
+        from mcp.server.mcpserver.exceptions import ToolError  # mcp >= 2
+    except ImportError:
+        try:
+            from mcp.server.fastmcp.exceptions import ToolError  # mcp < 2
+        except ImportError:
+            return text
+    return ToolError(text)
 
 
 def make_session_caller(
@@ -21,8 +65,17 @@ def make_session_caller(
     """
     state: dict[str, Any] = {"session_id": None}
 
+    def _raw_call(method: str, params: dict[str, Any]) -> Any:
+        try:
+            return client.call(method, params)
+        except (ScopeForbiddenError, ConflictError) as exc:
+            err = _structured_mcp_error(exc)
+            if isinstance(err, BaseException):
+                raise err from exc
+            return err
+
     def _bind() -> str:
-        bound = client.call("bind_session", dict(bind_params))
+        bound = _raw_call("bind_session", dict(bind_params))
         sid = str(bound["session_id"])
         state["session_id"] = sid
         state["allowed_scopes"] = bound.get("allowed_scopes")
@@ -34,13 +87,13 @@ def make_session_caller(
         payload = dict(params)
         payload["session_id"] = state["session_id"]
         try:
-            return client.call(method, payload)
+            return _raw_call(method, payload)
         except RuntimeError as exc:
             if "Unbound session" not in str(exc):
                 raise
             _bind()
             payload["session_id"] = state["session_id"]
-            return client.call(method, payload)
+            return _raw_call(method, payload)
 
     return call, state
 

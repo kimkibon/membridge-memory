@@ -103,6 +103,7 @@ def decide_tier(
     trust_level: str,
     confidence: float,
     target_pinned: int = 0,
+    target_untrusted: bool = False,
     has_user_event_evidence: bool = False,
 ) -> TierDecision:
     """Ch.3 §3 컨펌 티어링 매트릭스 (빈 구간 없음, 기본값 batch_digest, <0.65 drop)."""
@@ -111,6 +112,7 @@ def decide_tier(
 
     if (
         target_pinned == 1
+        or target_untrusted
         or trust_level == "external_untrusted"
         or action in ("PURGE", "SKILL_ACTIVATE", "PIN")
     ):
@@ -335,11 +337,17 @@ def finalize_turn_mutations(
         else:
             trust_level = "agent_generated"
 
+        try:
+            target_taint = json.loads(str(target["taint_flags_json"] or "[]"))
+        except Exception:
+            target_taint = []
+        target_untrusted = str(target["trust_level"] or "") == "external_untrusted" or bool(target_taint)
         tier = decide_tier(
             action=action,
             trust_level=trust_level,
             confidence=float(payload.get("confidence", 0.9)),
             target_pinned=int(target["pinned"]),
+            target_untrusted=target_untrusted,
             has_user_event_evidence=has_evidence and (not session_tainted or direct_in_user),
         )
 
@@ -558,6 +566,15 @@ def approve_pending_revision(
             raise
         outcome["memory_id"] = res.memory_id
         outcome["scope"] = scope
+        if approved_kind == "synthesis":
+            # D3(P-09): 새 합성 승인 시 같은 scope의 기존 active synthesis를 자동 supersede.
+            superseded_ids = tx.supersede_old_syntheses(
+                new_id=res.memory_id,
+                scope=scope,
+                reason="auto-supersede: newer synthesis approved",
+            )
+            if superseded_ids:
+                outcome["superseded_ids"] = superseded_ids
     elif action == "PIN" and target_id is not None:
         pin_val = 1 if bool(payload.get("pinned", True)) else 0
         tx.state_conn.execute("BEGIN IMMEDIATE")
