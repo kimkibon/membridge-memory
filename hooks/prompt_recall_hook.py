@@ -107,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         paths = MemBridgePaths(Path(args.home).expanduser())
         client = MemBridgeIPCClient.from_run_dir(paths.run_dir)
+        # Hooks must never stall the host prompt: keep a short read/connect budget.
+        hook_timeout = 3.0
         bound = client.call(
             "bind_session",
             {
@@ -116,11 +118,13 @@ def main(argv: list[str] | None = None) -> int:
                 "domains": [d.strip() for d in args.domains.split(",") if d.strip()],
                 "supports_turn_hooks": False,
             },
+            timeout=hook_timeout,
         )
         sid = str(bound["session_id"])
         res = client.call(
             "recall_index",
             {"session_id": sid, "query": prompt[:500], "limit": max(int(args.limit), 1)},
+            timeout=hook_timeout,
         )
         for item in (res.get("items") or []):
             # 오염/외부 기억 요약은 자동 주입하지 않는다

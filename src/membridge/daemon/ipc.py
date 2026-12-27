@@ -19,6 +19,10 @@ from membridge.security.gate import approve_pending_revision, reject_pending_rev
 from membridge.daemon.lockfile import DaemonLockError, ExclusiveFileLock
 
 
+class IPCConnectError(ConnectionError):
+    """Connection was not established before any request was sent."""
+
+
 def _supports_unix_socket() -> bool:
     return hasattr(socket, "AF_UNIX") and os.name != "nt"
 
@@ -513,19 +517,22 @@ class MemBridgeIPCClient:
             return sock
         raise ConnectionError("No valid IPC endpoint configured")
 
-    def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0) -> Any:
+    def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 60.0) -> Any:
         try:
             return self._call_once(method, params, timeout=timeout)
         except PermissionError:
             raise
-        except (ConnectionError, OSError):
-            # 데몬이 재시작되어 포트/소켓이 바뀐 경우: run/ 디렉터리를 다시 읽고 1회 재시도
+        except IPCConnectError:
+            # 데몬이 재시작되어 포트/소켓이 바뀐 경우: 연결 성립 전 실패에만
+            # run/ 디렉터리를 다시 읽고 1회 재시도한다. 응답 대기 타임아웃
+            # (TimeoutError)은 쓰기 요청이 이미 서버에 도달했을 수 있으므로
+            # 재전송하지 않는다.
             if self.run_dir is not None and self._refresh_endpoint():
                 return self._call_once(method, params, timeout=timeout)
             raise
 
     def _call_once(
-        self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 3.0
+        self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 60.0
     ) -> Any:
         deadline = time.monotonic() + timeout
         delay = 0.05
@@ -540,7 +547,7 @@ class MemBridgeIPCClient:
                 time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
                 delay = min(delay * 2, 0.4)
         else:
-            raise ConnectionError(f"Could not connect to membridged: {last_err}")
+            raise IPCConnectError(f"Could not connect to membridged: {last_err}")
 
         self._req_seq += 1
         payload: dict[str, Any] = {

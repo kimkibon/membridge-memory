@@ -43,10 +43,10 @@ def _try_delegate_to_daemon(
     rpc_method: str,
     params: Optional[dict[str, Any]] = None,
     *,
-    timeout: float = 30.0,
+    timeout: float = 60.0,
     raise_rpc_errors: bool = False,
 ) -> Optional[Any]:
-    """데몬이 실행 중이면 IPC로 위임해 _write_lock 직렬화를 보장한다 (느린 작업 대비 timeout 30s).
+    """데몬이 실행 중이면 IPC로 위임해 _write_lock 직렬화를 보장한다 (느린 작업 대비 timeout 60s).
 
     raise_rpc_errors=True이면 연결 실패(데몬 없음/죽음)는 None으로 폴백하되,
     데몬이 응답한 RPC 오류(PermissionError/ScopeForbiddenError/ConflictError/RuntimeError)는 그대로 전파한다.

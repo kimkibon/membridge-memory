@@ -570,7 +570,14 @@ def search_archive(
         """,
         (*params, limit),
     ).fetchall()
-    return [dict(r) for r in rows]
+    out: list[dict[str, Any]] = []
+    for rank, r in enumerate(rows, start=1):
+        item = dict(r)
+        # Active recall exposes a positive, higher-is-better RRF score. Archive is
+        # FTS-only, so expose the same contract using rank (never a missing/0.0 field).
+        item["score"] = round(1.0 / (RRF_K + rank), 6)
+        out.append(item)
+    return out
 
 
 def _extract_distinctive_tokens(text: str) -> list[str]:
