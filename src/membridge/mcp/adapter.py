@@ -445,6 +445,38 @@ class MemBridgeMCPAdapter:
         edge_norm, edge_masked, edge_err = self._validate_edges(edges, base_scope=req_scope)
         if edge_err is not None:
             return {**edge_err, "meta": self._meta()}
+        # 프로젝트 세션에서 전역 스코프로 정책을 승격하는 쓰기는 에이전트 자율 커밋을 금지한다.
+        # 사용자 직접 발화(role=user)만 예외이며, 그 외에는 hard_hitl 승인 대기(pending_revisions)로 보낸다.
+        if self.session.mode == "project" and req_scope == "global/user" and wal_role != "user":
+            summary_line = (content.splitlines()[0] if content.splitlines() else content).strip()[:160]
+            candidate_payload = {
+                "scope": req_scope,
+                "trust_level": "agent_generated",
+                "kind": req_kind,
+                "decision": req_decision or {},
+                "summary": summary_line,
+                "body": content,
+                "importance": 0.5,
+                "edges": edge_norm or [],
+            }
+            rev_id = enqueue_pending_revision(
+                self.daemon.state_conn,
+                tier="hard_hitl",
+                action="ADD",
+                target_id=None,
+                candidate_payload=candidate_payload,
+                reason="global scope promotion from project session requires approval",
+            )
+            return {
+                "status": "approval_required",
+                "error_code": "GLOBAL_SCOPE_APPROVAL_REQUIRED",
+                "approval_required": True,
+                "tier": "hard_hitl",
+                "revision_id": rev_id,
+                "scope": req_scope,
+                "hint": "Project-session global writes require approval; retry with role='user' only for an explicit user instruction, or approve the pending revision.",
+                "meta": self._meta(),
+            }
         if not force:
             hits = find_conflict_candidates(
                 self.daemon.tx.index_conn,

@@ -27,6 +27,7 @@ The earlier daemon-less `membridge-lite` draft is retired; there is one storage/
 3. The daemon is the single writer: `membridged` acquires `run/membridged.lock` before any recovery, WAL flush, GC or snapshot write (`--once` too). IPC admin calls share the same lock.
 4. WAL consolidation runs a **Judge** (heuristic / host-delegated / OpenAI-compatible) producing `ADD`/`NOOP`/`DEFER` candidates, then commits or queues for approval:
    - non-hook sessions and low-confidence, pinned, or tainted mutations become `hard_hitl` / `batch_digest` pending revisions;
+   - project-session agent writes to `global/user` are queued as `hard_hitl` ADD approval (`GLOBAL_SCOPE_APPROVAL_REQUIRED`); only `role="user"` direct instruction bypasses this approval;
    - untrusted/tainted **targets** also require `hard_hitl` regardless of session taint (no automatic taint from lookup);
    - GC protects `gc.protect_kinds` (default `decision`, `synthesis`), `importance >= protect_importance_threshold`, and `depends_on` targets; protected overflow becomes pending `ARCHIVE`, not automatic archive;
    - only the user can approve them via CLI with `admin.token`.

@@ -19,6 +19,70 @@ from membridge.retrieval.search import search_archive
 from membridge.security.gate import approve_pending_revision, decide_tier
 
 
+class TestGlobalScopeApprovalPolicy(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.paths = MemBridgePaths(Path(self.tmp.name))
+        self.daemon = MemBridgeDaemon(self.paths)
+
+    def tearDown(self) -> None:
+        self.daemon.close()
+        self.tmp.cleanup()
+
+    def test_project_agent_global_write_requires_approval(self) -> None:
+        adapter = MemBridgeMCPAdapter(
+            self.daemon, project_id="A", agent_id="hermes", mode="project"
+        )
+        out = adapter.tool_remember(
+            content="전사 공통 배포 규칙", scope="global/user", role="agent", flush=True
+        )
+        self.assertEqual(out.get("status"), "approval_required")
+        self.assertEqual(out.get("tier"), "hard_hitl")
+        self.assertEqual(out.get("error_code"), "GLOBAL_SCOPE_APPROVAL_REQUIRED")
+        self.assertTrue(out.get("revision_id"))
+        pending = self.daemon.state_conn.execute(
+            "SELECT status, action FROM pending_revisions WHERE revision_id = ?",
+            (out["revision_id"],),
+        ).fetchone()
+        self.assertEqual(pending["status"], "pending")
+        self.assertEqual(pending["action"], "ADD")
+        self.assertEqual(
+            self.daemon.state_conn.execute(
+                "SELECT COUNT(*) FROM memory_state WHERE scope = 'global/user'"
+            ).fetchone()[0],
+            0,
+        )
+        approved = approve_pending_revision(
+            self.daemon.tx,
+            revision_id=out["revision_id"],
+            allowed_scopes={"global/user", "project/A"},
+        )
+        self.assertEqual(approved["status"], "approved")
+        self.assertEqual(
+            self.daemon.state_conn.execute(
+                "SELECT COUNT(*) FROM memory_state WHERE scope = 'global/user'"
+            ).fetchone()[0],
+            1,
+        )
+
+    def test_project_user_direct_global_write_is_allowed(self) -> None:
+        adapter = MemBridgeMCPAdapter(
+            self.daemon, project_id="A", agent_id="hermes", mode="project"
+        )
+        out = adapter.tool_remember(
+            content="사용자가 직접 요청한 전역 규칙", scope="global/user", role="user", flush=True
+        )
+        self.assertNotEqual(out.get("status"), "approval_required")
+        self.assertEqual(pending_count(self.daemon, "global/user"), 0)
+
+
+def pending_count(daemon: MemBridgeDaemon, scope: str) -> int:
+    rows = daemon.state_conn.execute(
+        "SELECT candidate_payload_json FROM pending_revisions WHERE status = 'pending'"
+    ).fetchall()
+    return sum(1 for r in rows if json.loads(r["candidate_payload_json"]).get("scope") == scope)
+
+
 class TestIpcTimeoutRegression(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
