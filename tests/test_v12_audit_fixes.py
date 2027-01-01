@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import inspect
 import json
 import tempfile
@@ -337,6 +338,10 @@ class TestMCPStructuredErrors(unittest.TestCase):
         self.daemon.close()
         self.tmp.cleanup()
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("mcp") is not None,
+        "mcp optional dependency not installed (stdlib-only CI path)",
+    )
     def test_mcp_forbidden_scope_is_structured_error(self) -> None:
         mcp = create_mcp_server(run_dir=self.paths.run_dir, project_id="A", agent_id="hermes")
         res = asyncio.run(mcp.call_tool("remember", {"content": "권한 밖 메모리", "scope": "project/secret"}))
@@ -346,6 +351,10 @@ class TestMCPStructuredErrors(unittest.TestCase):
         self.assertEqual(data["error_code"], "FORBIDDEN_SCOPE")
         self.assertEqual(data["status"], "error")
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("mcp") is not None,
+        "mcp optional dependency not installed (stdlib-only CI path)",
+    )
     def test_mcp_conflict_is_structured_error(self) -> None:
         target = self.daemon.tx.commit_add(
             MemoryDraft(scope="project/A", summary="이미 폐기됨", body="본문", trust_level="agent_generated"),

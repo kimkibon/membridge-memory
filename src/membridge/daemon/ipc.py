@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -25,6 +26,14 @@ class IPCConnectError(ConnectionError):
 
 def _supports_unix_socket() -> bool:
     return hasattr(socket, "AF_UNIX") and os.name != "nt"
+
+
+_UNIX_SOCKET_PATH_MAX = 103 if sys.platform == "darwin" else 107
+_DISCOVERY_CONNECT_ATTEMPT_TIMEOUT = 0.1
+
+
+def _unix_socket_path_too_long(path: Path) -> bool:
+    return len(os.fsencode(str(path))) > _UNIX_SOCKET_PATH_MAX
 
 
 class MemBridgeIPCServer:
@@ -51,6 +60,7 @@ class MemBridgeIPCServer:
         self.token_path = self.run_dir / "membridged.token"
         self._owns_lock = lock is None
         self.lock = lock or ExclusiveFileLock(self.run_dir / "membridged.lock")
+        self._requested_transport = transport
 
         if transport == "auto":
             self.transport = "unix" if _supports_unix_socket() else "tcp"
@@ -72,45 +82,90 @@ class MemBridgeIPCServer:
         self._conn_threads: set[threading.Thread] = set()
 
     def start(self, *, background: bool = True) -> None:
-        if self._owns_lock:
-            self.lock.acquire()
-        self.run_dir.mkdir(parents=True, exist_ok=True)
-
-        if self.transport == "unix":
-            if not hasattr(socket, "AF_UNIX"):
-                if self._owns_lock:
-                    self.lock.release()
+        transport = self.transport
+        if self._requested_transport == "auto" and transport == "unix":
+            if _unix_socket_path_too_long(self.socket_path):
+                transport = "tcp"
+                self.transport = "tcp"
+        elif transport == "unix":
+            if not _supports_unix_socket():
                 raise RuntimeError("AF_UNIX is not supported on this platform; use transport='tcp' or 'auto'.")
-            if self.socket_path.exists():
-                self.socket_path.unlink()
-            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            srv.bind(str(self.socket_path))
-            os.chmod(self.socket_path, 0o600)
-        elif self.transport == "tcp":
-            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("127.0.0.1", 0))
-            self.tcp_port = int(srv.getsockname()[1])
-            self.auth_token = secrets.token_hex(32)
-            self.port_path.write_text(str(self.tcp_port) + "\n", encoding="utf-8")
-            self.token_path.write_text(self.auth_token + "\n", encoding="utf-8")
-            if os.name != "nt":
-                os.chmod(self.token_path, 0o600)
-        else:
+            if _unix_socket_path_too_long(self.socket_path):
+                raise RuntimeError(
+                    f"Unix socket path is too long ({len(os.fsencode(str(self.socket_path)))} bytes; "
+                    f"limit {_UNIX_SOCKET_PATH_MAX}): {self.socket_path}. "
+                    "Use transport='tcp' or transport='auto' with a shorter run directory."
+                )
+        elif transport != "tcp":
+            raise ValueError(f"Unsupported transport: {transport}")
+
+        acquired_lock = False
+        srv: Optional[socket.socket] = None
+        created_files: list[Path] = []
+        unix_bind_attempted = False
+        try:
             if self._owns_lock:
+                self.lock.acquire()
+                acquired_lock = True
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+
+            if transport == "unix":
+                if self.socket_path.exists():
+                    self.socket_path.unlink()
+                unix_bind_attempted = True
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(str(self.socket_path))
+                os.chmod(self.socket_path, 0o600)
+            else:
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(("127.0.0.1", 0))
+                self.tcp_port = int(srv.getsockname()[1])
+                self.auth_token = secrets.token_hex(32)
+                created_files.append(self.token_path)
+                self.token_path.write_text(self.auth_token + "\n", encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(self.token_path, 0o600)
+                created_files.append(self.port_path)
+                self.port_path.write_text(str(self.tcp_port) + "\n", encoding="utf-8")
+
+            srv.listen(32)
+            srv.settimeout(0.2)
+            self._sock = srv
+            self._bound = True
+
+            if background:
+                self._thread = threading.Thread(target=self._serve_loop, daemon=True)
+                self._thread.start()
+            else:
+                self._serve_loop()
+        except BaseException:
+            sock = self._sock if self._sock is not None else srv
+            self._sock = None
+            self._bound = False
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            if unix_bind_attempted:
+                try:
+                    if self.socket_path.exists():
+                        self.socket_path.unlink()
+                except OSError:
+                    pass
+            for path in created_files:
+                try:
+                    if path.exists():
+                        path.unlink()
+                except OSError:
+                    pass
+            if transport == "tcp":
+                self.tcp_port = None
+                self.auth_token = None
+            if acquired_lock:
                 self.lock.release()
-            raise ValueError(f"Unsupported transport: {self.transport}")
-
-        srv.listen(32)
-        srv.settimeout(0.2)
-        self._sock = srv
-        self._bound = True
-
-        if background:
-            self._thread = threading.Thread(target=self._serve_loop, daemon=True)
-            self._thread.start()
-        else:
-            self._serve_loop()
+            raise
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -119,6 +174,8 @@ class MemBridgeIPCServer:
         if self._sock is not None:
             try:
                 self._sock.close()
+            except OSError:
+                pass
             finally:
                 self._sock = None
         # P1: 유휴 클라이언트 소켓이 stop()을 막지 않도록 활성 연결을 먼저 닫는다
@@ -137,11 +194,11 @@ class MemBridgeIPCServer:
         # 락 획득/바인딩에 성공한 인스턴스만 런타임 파일을 지워 경합 패자가 승자의 파일을 삭제하지 않도록 보호
         if self._bound:
             for p in (self.socket_path, self.port_path, self.token_path):
-                if p.exists():
-                    try:
+                try:
+                    if p.exists():
                         p.unlink()
-                    except OSError:
-                        pass
+                except OSError:
+                    pass
             self._bound = False
         if self._owns_lock:
             self.lock.release()
@@ -168,7 +225,16 @@ class MemBridgeIPCServer:
         with self._conn_lock:
             self._active_conns.add(conn)
             self._conn_threads.add(th)
-        th.start()
+        try:
+            th.start()
+        except Exception:
+            with self._conn_lock:
+                self._active_conns.discard(conn)
+                self._conn_threads.discard(th)
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     def _serve_connection(self, conn: socket.socket) -> None:
         try:
@@ -182,9 +248,11 @@ class MemBridgeIPCServer:
                 self._conn_threads.discard(threading.current_thread())
 
     def _handle_connection(self, conn: socket.socket) -> None:
-        reader = conn.makefile("r", encoding="utf-8")
-        writer = conn.makefile("w", encoding="utf-8")
+        reader = None
+        writer = None
         try:
+            reader = conn.makefile("r", encoding="utf-8")
+            writer = conn.makefile("w", encoding="utf-8")
             for line in reader:
                 if not line.strip():
                     continue
@@ -214,15 +282,16 @@ class MemBridgeIPCServer:
                     writer.flush()
                 except OSError:
                     break
-        except (socket.timeout, TimeoutError, OSError):
+        except (socket.timeout, TimeoutError, OSError, UnicodeDecodeError):
             # 유휴 타임아웃 또는 클라이언트 단절: 연결만 정리하고 스레드를 종료한다
             return
         finally:
             for f in (reader, writer):
-                try:
-                    f.close()
-                except OSError:
-                    pass
+                if f is not None:
+                    try:
+                        f.close()
+                    except OSError:
+                        pass
 
     def _require_admin(self, params: dict[str, Any]) -> None:
         """무중단 관리자 RPC 인증: ~/.membridge/admin.token과 상수시간 비교(파일 없으면 fail-closed)."""
@@ -467,6 +536,9 @@ class MemBridgeIPCClient:
         self.tcp_port = tcp_port
         self.auth_token = auth_token
         self.run_dir = run_dir
+        self._explicit_endpoint = (
+            socket_path is not None or tcp_port is not None or auth_token is not None
+        )
         self._req_seq = 0
 
     @classmethod
@@ -489,11 +561,15 @@ class MemBridgeIPCClient:
             self.auth_token = None
             return True
         if port_path.exists():
+            if not token_path.exists():
+                return False
             try:
                 port = int(port_path.read_text(encoding="utf-8").strip())
+                token = token_path.read_text(encoding="utf-8").strip()
             except (OSError, ValueError):
                 return False
-            token = token_path.read_text(encoding="utf-8").strip() if token_path.exists() else ""
+            if not token:
+                return False
             self.tcp_port = port
             self.socket_path = None
             self.auth_token = token
@@ -504,63 +580,107 @@ class MemBridgeIPCClient:
             return True
         return False
 
+    def _refresh_current_endpoint(self) -> bool:
+        if self._explicit_endpoint or self.run_dir is None:
+            return False
+        return self._refresh_endpoint(self.run_dir)
+
     def _connect(self, timeout: float) -> socket.socket:
         if self.tcp_port is not None:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            sock.connect(("127.0.0.1", self.tcp_port))
+            try:
+                sock.settimeout(timeout)
+                sock.connect(("127.0.0.1", self.tcp_port))
+            except BaseException:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                raise
             return sock
         if self.socket_path is not None and hasattr(socket, "AF_UNIX"):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            sock.connect(str(self.socket_path))
+            try:
+                sock.settimeout(timeout)
+                sock.connect(str(self.socket_path))
+            except BaseException:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+                raise
             return sock
         raise ConnectionError("No valid IPC endpoint configured")
 
     def call(self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 60.0) -> Any:
-        try:
-            return self._call_once(method, params, timeout=timeout)
-        except PermissionError:
-            raise
-        except IPCConnectError:
-            # 데몬이 재시작되어 포트/소켓이 바뀐 경우: 연결 성립 전 실패에만
-            # run/ 디렉터리를 다시 읽고 1회 재시도한다. 응답 대기 타임아웃
-            # (TimeoutError)은 쓰기 요청이 이미 서버에 도달했을 수 있으므로
-            # 재전송하지 않는다.
-            if self.run_dir is not None and self._refresh_endpoint():
-                return self._call_once(method, params, timeout=timeout)
-            raise
-
-    def _call_once(
-        self, method: str, params: Optional[dict[str, Any]] = None, *, timeout: float = 60.0
-    ) -> Any:
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        sock: Optional[socket.socket] = None
         delay = 0.05
         last_err: Optional[Exception] = None
 
-        while time.monotonic() < deadline:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise IPCConnectError(f"Could not connect to membridged: {last_err}")
+            if not self._explicit_endpoint and self.run_dir is not None:
+                if not self._refresh_current_endpoint():
+                    last_err = ConnectionError("IPC endpoint metadata unavailable")
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(delay, remaining))
+                    delay = min(delay * 2, 0.4)
+                    continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise IPCConnectError(f"Could not connect to membridged: {last_err}")
+            attempt_timeout = remaining
+            if not self._explicit_endpoint:
+                attempt_timeout = min(remaining, _DISCOVERY_CONNECT_ATTEMPT_TIMEOUT)
             try:
-                sock = self._connect(timeout)
+                sock = self._connect(attempt_timeout)
                 break
             except OSError as exc:
                 last_err = exc
-                time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(delay, remaining))
                 delay = min(delay * 2, 0.4)
-        else:
+
+        if sock is None:
             raise IPCConnectError(f"Could not connect to membridged: {last_err}")
 
-        self._req_seq += 1
-        payload: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "id": self._req_seq,
-            "method": method,
-            "params": params or {},
-        }
-        if self.auth_token is not None:
-            payload["auth_token"] = self.auth_token
-        with sock:
-            sock.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-            line = sock.makefile("r", encoding="utf-8").readline()
+        try:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out before sending IPC request")
+            self._req_seq += 1
+            payload: dict[str, Any] = {
+                "jsonrpc": "2.0",
+                "id": self._req_seq,
+                "method": method,
+                "params": params or {},
+            }
+            if self.auth_token is not None:
+                payload["auth_token"] = self.auth_token
+            data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+            sent = 0
+            while sent < len(data):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out while sending IPC request")
+                sock.settimeout(remaining)
+                written = sock.send(data[sent:])
+                if written <= 0:
+                    raise ConnectionError("Connection closed while sending IPC request")
+                sent += written
+            line = self._read_line(sock, deadline)
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
         if not line:
             raise ConnectionError("Empty response from membridged")
         resp = json.loads(line)
@@ -575,3 +695,23 @@ class MemBridgeIPCClient:
                 raise ConflictError(msg)
             raise RuntimeError(f"IPC error ({code}): {msg}")
         return resp.get("result")
+
+    def _read_line(self, sock: socket.socket, deadline: float) -> str:
+        data = bytearray()
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out waiting for membridged response")
+            sock.settimeout(remaining)
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            data.extend(chunk)
+            if b"\n" in chunk:
+                break
+        if not data:
+            return ""
+        raw = bytes(data)
+        if b"\n" in raw:
+            raw = raw.split(b"\n", 1)[0]
+        return raw.decode("utf-8")
